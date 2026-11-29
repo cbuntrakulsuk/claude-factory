@@ -206,8 +206,13 @@ Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a 
 ### d. Done
 
 Remove `ready_label` and every `factory:` label, then add `factory:needs-human` if the tester returned
-any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the state. Tell the user one line:
-`#<n> <title>: done (<short commit>), <k> checks for you`.
+any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the state.
+
+If SETTINGS `close_done` is true and the label is `factory:done`, close the issue:
+`gh issue close <n> --reason completed --comment "Done by the factory in <short commit> on branch <branch> (not pushed or merged yet)."`
+A `factory:needs-human` ticket stays open: a person still has checks to do. Record `closed: true` in the state.
+
+Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you`, adding `, closed` if it was.
 
 ### Blocking a ticket
 
@@ -224,10 +229,14 @@ any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the st
 
 1. **Docs.** If project.md's **Docs** section isn't "none", do what it says for the tickets that finished,
    yourself, and commit those changes on their own (stage the files by name).
-2. Send a push notification that the run finished, if a push tool is available.
-3. Final message, short:
-   - one line per ticket: number, title, done / blocked (why) / skipped (why), short commit;
-   - for each expanded parent: whether all its sub-issues are now done (the parent stays open);
+2. **Parents.** If SETTINGS `close_done` is true, for each expanded parent check its sub-issues again
+   (`gh api repos/{owner}/{repo}/issues/<parent>/sub_issues --jq '[.[] | select(.state=="open")] | length'`).
+   If none are open, close the parent with `--reason completed` and a comment listing the sub-issues this
+   run finished. Otherwise leave it open.
+3. Send a push notification that the run finished, if a push tool is available.
+4. Final message, short:
+   - one line per ticket: number, title, done / blocked (why) / skipped (why), short commit, and closed if so;
+   - for each expanded parent: whether all its sub-issues are now done, and whether the parent was closed;
    - which engines actually ran, and any fallback switch;
    - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
      base URL, cost figures are Claude Code's estimates at Anthropic prices, not the provider's bill;
@@ -235,4 +244,5 @@ any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the st
    - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as
      "do this -> you should see this", with the ticket number.
 
-Nothing is pushed and no pull request is opened; the user does that.
+Nothing is pushed and no pull request is opened; the user does that. Issues are closed only when
+`close_done` is true, and then only as described above.

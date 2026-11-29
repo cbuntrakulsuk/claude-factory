@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- New `close_done` option (default `false`). When on, a ticket that ends `factory:done` is closed with a
+  comment naming its commit and branch, and an expanded parent is closed at the end of the run once none
+  of its sub-issues are open. Tickets that end `factory:needs-human` stay open.
+
 ## 0.1.1
 
 Fixes from the first real `/factory:setup` run.

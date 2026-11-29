@@ -28,6 +28,7 @@
   "max_fix_rounds": 2,
   "review_and_test": "parallel",
   "on_blocked": "revert",
+  "close_done": false,
   "rate_limit_retries": 2,
   "rate_limit_wait_seconds": 60
 }

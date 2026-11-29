@@ -149,6 +149,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
+| `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
 
 ### `.factory/project.md`
