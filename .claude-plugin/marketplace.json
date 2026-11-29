@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-factory",
+  "description": "The factory plugin: GitHub tickets in, reviewed and tested commits out.",
+  "owner": {
+    "name": "Chad Buntrakulsuk"
+  },
+  "plugins": [
+    {
+      "name": "factory",
+      "description": "Run GitHub tickets through an unattended implement → review → test pipeline on the engines you choose.",
+      "category": "development",
+      "source": "./"
+    }
+  ]
+}

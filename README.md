@@ -1,0 +1,226 @@
+# claude-factory
+
+A Claude Code plugin that runs GitHub tickets through an unattended pipeline. One ticket at a time, a
+headless Claude Code session implements it, a second reviews it against the ticket, a third tests it,
+and problems go back to the implementer for a fix. You pick the engine for each role: your Claude plan,
+an Anthropic API key, or any Anthropic-compatible provider. At the end you get one combined list of the
+checks only a person can do.
+
+```
+/factory:run 412-418
+
+#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet
+#417 Siren pull-over: done (a1b2c3d), 2 checks for you
+#418 Radio chatter: done (e4f5a6b), 1 check for you
+#420 Pursuit timer: blocked (review: acceptance criterion 3 missing after 2 fix rounds)
+```
+
+## How it works
+
+```
+                 ┌───────────── for each ticket, in dependency order ─────────────┐
+ GitHub issues → │ implement → ┬ review ┬ → both pass → label done / needs-human  │ → one checklist
+ (ready label)   │             └ test   ┘                                         │   for you
+                 │                 │ any fail                                     │
+                 │                 └→ fix (same session) → re-test + review fix ↺ │
+                 └────────────────────────────────────────────────────────────────┘
+```
+
+- **The orchestrator is your Claude Code session.** It never writes the project's code. It starts each
+  step with `runner/run-step.sh`, reads a one-line JSON summary, moves the issue's labels, and keeps
+  `.factory/runs/state.json` so a run that stops can resume.
+- **Every step is a fresh headless `claude -p` run** with its own role prompt (`roles/`), the project's
+  `.factory/project.md`, its own permissions, a turn limit, and a wall-clock timeout.
+- **Review and test run in parallel.** Review only reads the committed diff and test runs the program,
+  so neither waits for the other. All problems from both go to one fix round.
+- **Fixes are reviewed too.** A fix review covers only the fix commits, so it's quick.
+- **A blocked ticket's commits are reverted** (configurable) and tickets that depend on it are skipped,
+  so later work never builds on a broken change.
+- **Nothing is pushed** and no pull request is opened. You do that.
+
+## Requirements
+
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) with the `claude` CLI on your PATH
+- [GitHub CLI](https://cli.github.com/) (`gh`), signed in, and a repository with a GitHub remote
+- bash: built in on macOS and Linux. On Windows, Git Bash, which Claude Code on Windows already requires
+- Tickets as GitHub issues, ideally with an **Acceptance criteria** checklist and a **Blocked by**
+  section listing `#numbers`
+
+## Install
+
+In Claude Code:
+
+```
+/plugin marketplace add <owner>/claude-factory
+/plugin install factory@claude-factory
+```
+
+Then, in each repository you want to use it in:
+
+```
+/factory:setup
+```
+
+Setup checks your tools, reads the codebase to draft `.factory/project.md` (how to build, test and look
+at the product) and `.factory/config.json`, asks you to confirm them, offers to create the labels, and
+checks every engine. Commit the `.factory/` files it writes; run output goes to `.factory/runs/`, which
+is git-ignored.
+
+## Use
+
+```
+/factory:run 412                 one ticket
+/factory:run 412-418 430         a range and a single ticket
+/factory:run 416                 a parent issue: runs its open sub-issues
+/factory:run queue               every open issue with the ready label
+/factory:run resume              continue a run that stopped
+/factory:run 412 reviewer=deepseek all=sonnet fallback=haiku
+```
+
+The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
+unattended. Watch a step live with `tail -f .factory/runs/<ticket>/<step>.jsonl`.
+
+`/factory:config` shows or changes the saved settings:
+
+```
+/factory:config                          show everything and where each value comes from
+/factory:config reviewer deepseek        set a role's engine for this project
+/factory:config all sonnet --user        set all roles for all your projects
+/factory:config fallback deepseek sonnet
+/factory:config review_and_test sequential
+```
+
+## Engines
+
+An engine is a small `<name>.env` file. The runner looks for it in `.factory/engines/` (this project),
+then `~/.claude/factory/engines/` (you), then the plugin's `engines/`. The plugin ships `sonnet`, `opus`
+and `haiku`, which use however your `claude` CLI is signed in, usually your Claude plan.
+
+For another provider, copy an example from `engines/examples/` to `~/.claude/factory/engines/`:
+
+```sh
+# ~/.claude/factory/engines/deepseek.env
+ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic
+ANTHROPIC_MODEL=deepseek-flash[1m]
+ANTHROPIC_DEFAULT_SONNET_MODEL=deepseek-flash[1m]
+CLAUDE_CODE_SUBAGENT_MODEL=deepseek-flash
+FACTORY_KEY_ENV=DEEPSEEK_API_KEY
+```
+
+| Setting | Meaning |
+|---|---|
+| `ANTHROPIC_*`, `CLAUDE_*` | Exported for that step only. `ANTHROPIC_BASE_URL` makes it a compatible engine. |
+| `FACTORY_MODEL` | Passed as `claude --model` (`sonnet`, `opus`, `haiku`, or a full model id). |
+| `FACTORY_KEY_ENV` | Name of the environment variable holding the key. |
+| `FACTORY_KEY_CMD` | Instead: a command that prints the key, e.g. from your OS keychain or password manager. |
+| `FACTORY_KEY_TARGET` | Where the key goes: `ANTHROPIC_AUTH_TOKEN` (default) or `ANTHROPIC_API_KEY`. |
+| `FACTORY_KEEP_ENV` | Space-separated inherited variables to keep (see below). |
+
+Keys never go in engine files: the runner refuses `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` written
+in one, so a project's `.factory/engines/` is always safe to commit.
+
+Each step starts with every inherited `CLAUDE*` / `ANTHROPIC*` variable cleared, except
+`CLAUDE_CONFIG_DIR`. Without that, a run started inside the Claude desktop app or an IDE would inherit
+that session's endpoint and account and ignore the engine. If you rely on one of those variables (for
+example `ANTHROPIC_API_KEY` for plain `claude`), list it in the engine's `FACTORY_KEEP_ENV`, or use
+`engines/examples/anthropic-api.env`.
+
+`/factory:setup` and `/factory:config` check engines with `run-step.sh --check --engine <name>`, which
+reports whether it's usable and why not, without printing the key.
+
+When an engine runs out of credit or hits a usage limit, every role on it switches to its entry in the
+`fallback` map for the rest of the run. Rate limits are retried after a wait first.
+
+## Configuration
+
+Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` (all your projects), and
+`.factory/config.json` (one project). Later files win; objects merge key by key.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. Fix steps use the implementer's. |
+| `fallback` | `{}` | Engine → engine to switch to when it runs out of usage. |
+| `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
+| `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
+| `max_turns.<role>` | 200 / 120 / 60 / 150 | Turn limit for implement / fix / review / test. |
+| `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
+| `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
+| `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
+| `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
+| `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
+| `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
+
+### `.factory/project.md`
+
+This is the only per-project knowledge the workers get, so keep it concrete. The sections are:
+**About**, **Preflight** (commands that must pass before a run), **Checks** (what the implementer runs),
+**Testing** (how the tester runs the tests and sees the product working, plus known failures and
+anything that hangs), **Review** (extra standards docs; paths to leave out of the diff), **Who checks**
+(tags that group the final checklist), **Docs** (what the orchestrator updates after a run) and
+**Orchestrator-owned files**. See `templates/project.md`, and `examples/unity/` for a full example.
+
+## What the workers can and can't do
+
+Each step runs with an allow list and a deny list. Deny rules always win, so a project's `allow` rules
+can add commands but can't reopen anything below.
+
+| | implement / fix | review | test |
+|---|---|---|---|
+| Read files, search, `git status/diff/log/show/blame` | yes | yes | yes |
+| Edit and write files | yes | no | no |
+| `git add <files>`, `git commit` | yes | no | no |
+| `git add -A` / `.` / `-u`, `git commit -a` / `--amend` | no | no | no |
+| `git push`, `checkout`, `switch`, `reset`, `rebase`, `merge`, `stash`, `clean`, `restore`, `revert`, `branch`, `tag`, `config`, `remote` | no | no | no |
+| `gh pr`, `gh issue edit/close/comment/create`, `gh api`, `gh repo`, `gh label`, `gh release` | no | no | no |
+| `rm`, `rmdir` | no | no | no |
+| Sub-agents | yes | no | no |
+| Project commands | `allow.implement` | `allow.review` | `allow.test` |
+
+The orchestrator (your session) does the labelling, commenting, stashing of leftovers, and reverting
+of blocked tickets, under your normal Claude Code permissions.
+
+## Files a run writes
+
+```
+.factory/runs/
+  state.json                     run progress; lets a run resume
+  <ticket>/<step>.task.md        what the orchestrator asked
+  <ticket>/<step>.prompt.md      the full prompt sent (role + project + task)
+  <ticket>/<step>.jsonl          live event stream
+  <ticket>/<step>.stderr.txt     claude's stderr
+  <ticket>/<step>.result.json    final result event; its "result" is the step's answer
+  <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
+```
+
+## Planning tickets
+
+The factory starts from tickets. It works well with skills that produce them, such as a grilling or
+design-interview skill to settle the plan and a to-tickets skill that writes thin, vertical-slice issues
+with acceptance criteria and blocking links. Small tickets (one system, about 1–1.5k characters) finish
+faster and cheaper than large ones. If a `tdd` skill is installed, the implementer uses it.
+
+## Troubleshooting
+
+- **"engine 'x' not found"**: no `x.env` in the three engine folders; copy one from `engines/examples/`.
+- **A check "can't run"**: its command isn't allowed for that role. Add a rule under `allow.<role>`.
+- **Steps time out**: raise `timeout_minutes.<role>`, or make **Testing** in project.md avoid
+  long-running or interactive commands.
+- **Engine ignored when started from the desktop app**: the runner clears inherited session
+  variables; if you're on a version without that, update the plugin.
+- **Costs look wrong for a compatible engine**: Claude Code estimates cost at Anthropic's prices; check
+  the provider's own dashboard.
+
+## Development
+
+```sh
+bash tests/run-tests.sh                  # runner tests; a fake claude, so no model calls
+claude plugin validate .                 # manifest checks
+claude --plugin-dir .                    # try the plugin from this checkout
+```
+
+CI runs the tests on Linux, macOS and Windows, plus shellcheck. The runner is written for bash 3.2 (the
+macOS default) and needs nothing beyond standard Unix tools: no jq, Python or Node.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

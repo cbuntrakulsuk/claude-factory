@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Stand-in for the claude CLI in the runner tests. FAKE_MODE picks the behaviour; FAKE_OUT is a
+# folder where it records what it was given, so the tests can check arguments, env and stdin.
+
+if [ "${1-}" = --version ]; then echo "9.9.9 (Fake Claude)"; exit 0; fi
+
+out=${FAKE_OUT:?FAKE_OUT not set}
+printf '%s\n' "$@" > "$out/args.txt"
+env | grep -E '^(ANTHROPIC|CLAUDE|USE_)' | sort > "$out/env.txt"
+cat > "$out/stdin.txt"
+
+result() { printf '{"type":"result",%s}\n' "$1"; }
+
+echo '{"type":"system","subtype":"init","session_id":"sess-init"}'
+case "${FAKE_MODE:-success}" in
+  success)
+    result '"subtype":"success","is_error":false,"duration_ms":1234,"num_turns":7,"result":"VERDICT: PASS\nsaid \"session_id\":\"bogus\" here","session_id":"sess-ok","total_cost_usd":0.125' ;;
+  credit)
+    result '"subtype":"success","is_error":true,"api_error_status":402,"duration_ms":50,"num_turns":1,"result":"API Error: 402 Insufficient Balance","session_id":"sess-402","total_cost_usd":0' ;;
+  ratelimit)
+    result '"subtype":"success","is_error":true,"api_error_status":429,"duration_ms":50,"num_turns":1,"result":"API Error: 429 Too Many Requests","session_id":"sess-429","total_cost_usd":0' ;;
+  balance-word)
+    # An ordinary failure whose text mentions game balance and credits must not look like an engine problem.
+    result '"subtype":"success","is_error":true,"api_error_status":500,"duration_ms":50,"num_turns":3,"result":"API Error: 500 while tuning the weapon balance and credits screen","session_id":"sess-500","total_cost_usd":0.01' ;;
+  maxturns)
+    result '"subtype":"error_max_turns","is_error":true,"duration_ms":9000,"num_turns":60,"session_id":"sess-max","total_cost_usd":0.5' ;;
+  noresult)
+    echo "something broke" >&2; exit 3 ;;
+  hang)
+    # A child process like the ones a real run starts (a test runner, a dev server), plus a native
+    # Windows one under Git Bash, so the tests can check that a timeout stops all of them.
+    sleep 611 &
+    if command -v cmd.exe >/dev/null 2>&1; then ping -n 611 127.0.0.1 >/dev/null 2>&1 & fi
+    sleep 600 ;;
+esac
+exit 0

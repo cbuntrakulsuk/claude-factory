@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Tests for runner/run-step.sh. tests/fake-claude.sh stands in for the claude CLI, so nothing here
+# calls a model or spends anything. Run from anywhere: bash tests/run-tests.sh
+
+set -uo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+runner="$here/../runner/run-step.sh"
+tmp="$here/.tmp"
+rm -rf "$tmp"
+mkdir -p "$tmp/repo" "$tmp/out" "$tmp/user/engines"
+repo="$tmp/repo"
+git -C "$repo" init -q
+
+export FACTORY_CLAUDE_BIN="$here/fake-claude.sh" FACTORY_USER_DIR="$tmp/user" FAKE_OUT="$tmp/out"
+chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
+printf 'Do the thing for #12.\n' > "$tmp/task.md"
+
+pass=0 fail=0
+expect() { # expect <description> <command...>
+  local name=$1; shift
+  if "$@"; then pass=$((pass + 1)); printf '  ok    %s\n' "$name"
+  else fail=$((fail + 1)); printf '  FAIL  %s\n        output: %s\n        stderr: %s\n' "$name" "${out-}" "$(head -c 300 "$tmp/stderr.txt" 2>/dev/null)"; fi
+}
+has()    { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+hasnt()  { ! has "$1" "$2"; }
+is()     { [ "$1" = "$2" ]; }
+file_has()   { [ -f "$1" ] && grep -qF -- "$2" "$1"; }
+file_hasnt() { ! file_has "$1" "$2"; }
+
+run()  { out=$(cd "$repo" && FAKE_MODE=${mode:-success} bash "$runner" "$@" 2>"$tmp/stderr.txt"); rc=$?; }
+step() { run --ticket 12 --task "$tmp/task.md" "$@"; }
+
+echo "Successful step on a plan engine"
+mode=success step --step implement --role implement --engine sonnet
+expect "exits 0"                         is "$rc" 0
+expect "reports ok"                      has "$out" '"ok":true,"status":"ok"'
+expect "reads the top-level session id"  has "$out" '"session_id":"sess-ok"'
+expect "reads cost, turns and duration"  has "$out" '"cost_usd":0.125,"duration_ms":1234'
+expect "reads turns"                     has "$out" '"num_turns":7'
+expect "points at the result file"       has "$out" '"result_file":".factory/runs/12/implement.result.json"'
+expect "writes the result file"          file_has "$repo/.factory/runs/12/implement.result.json" 'VERDICT: PASS'
+expect "writes the summary file"         file_has "$repo/.factory/runs/12/implement.summary.json" '"status":"ok"'
+expect "passes the model"                file_has "$tmp/out/args.txt" 'sonnet'
+expect "uses acceptEdits for implement"  file_has "$tmp/out/args.txt" 'acceptEdits'
+expect "default turn limit 200"          file_has "$tmp/out/args.txt" '200'
+expect "denies git push"                 file_has "$tmp/out/args.txt" 'Bash(git push:*)'
+expect "denies git add -A"               file_has "$tmp/out/args.txt" 'Bash(git add -A:*)'
+expect "denies bare git add ."           file_has "$tmp/out/args.txt" 'Bash(git add .),'
+expect "sends the role prompt"           file_has "$tmp/out/stdin.txt" '# Factory implementer'
+expect "sends the task"                  file_has "$tmp/out/stdin.txt" 'Do the thing for #12.'
+expect "notes a missing project file"    file_has "$tmp/out/stdin.txt" 'no .factory/project.md'
+expect "run output is git-ignored"       is "$(git -C "$repo" status --short --untracked-files=all)" ""
+
+echo "Inherited Claude Code session variables are cleared"
+out=$(cd "$repo" && CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=sdk-ts ANTHROPIC_BASE_URL=https://inherited.invalid \
+  USE_LOCAL_OAUTH=1 CLAUDE_CONFIG_DIR=/keep/me bash "$runner" --ticket 12 --step implement --role implement \
+  --engine sonnet --task "$tmp/task.md" 2>"$tmp/stderr.txt"); rc=$?
+expect "CLAUDECODE removed"              file_hasnt "$tmp/out/env.txt" 'CLAUDECODE='
+expect "entrypoint removed"              file_hasnt "$tmp/out/env.txt" 'CLAUDE_CODE_ENTRYPOINT='
+expect "inherited base URL removed"      file_hasnt "$tmp/out/env.txt" 'inherited.invalid'
+expect "USE_LOCAL_OAUTH removed"         file_hasnt "$tmp/out/env.txt" 'USE_LOCAL_OAUTH='
+expect "CLAUDE_CONFIG_DIR kept"          file_has "$tmp/out/env.txt" 'CLAUDE_CONFIG_DIR=/keep/me'
+
+echo "Compatible engine from the user folder, with a CRLF file and quoted values"
+printf '# test engine\r\nANTHROPIC_BASE_URL=https://example.invalid/anthropic\r\nANTHROPIC_MODEL="m1[1m]"\r\nexport CLAUDE_CODE_SUBAGENT_MODEL=m1\r\nFACTORY_KEY_ENV=FAKE_KEY\r\n' \
+  > "$tmp/user/engines/fake.env"
+out=$(cd "$repo" && FAKE_KEY=secret123 ANTHROPIC_AUTH_TOKEN=inherited-token bash "$runner" --ticket 12 --step review-1 \
+  --role review --engine fake --task "$tmp/task.md" 2>"$tmp/stderr.txt"); rc=$?
+expect "exits 0"                         is "$rc" 0
+expect "sets the key as the auth token"  file_has "$tmp/out/env.txt" 'ANTHROPIC_AUTH_TOKEN=secret123'
+expect "inherited token not used"        file_hasnt "$tmp/out/env.txt" 'inherited-token'
+expect "sets the base URL"               file_has "$tmp/out/env.txt" 'ANTHROPIC_BASE_URL=https://example.invalid/anthropic'
+expect "strips quotes, keeps brackets"   file_has "$tmp/out/env.txt" 'ANTHROPIC_MODEL=m1[1m]'
+expect "accepts export lines"            file_has "$tmp/out/env.txt" 'CLAUDE_CODE_SUBAGENT_MODEL=m1'
+expect "no --model for compatible"       file_hasnt "$tmp/out/args.txt" 'sonnet'
+expect "review can't edit"               file_has "$tmp/out/args.txt" 'Edit,Write,NotebookEdit'
+expect "review can't start agents"       file_has "$tmp/out/args.txt" ',Agent'
+expect "review uses default mode"        file_has "$tmp/out/args.txt" 'default'
+expect "review turn limit 60"            file_has "$tmp/out/args.txt" '60'
+expect "sends the reviewer prompt"       file_has "$tmp/out/stdin.txt" '# Factory reviewer'
+
+echo "Key problems stop the step before anything runs"
+rm -f "$tmp/out/args.txt"
+mode=success step --step review-2 --role review --engine fake
+expect "missing key exits 2"             is "$rc" 2
+expect "names the empty variable"        file_has "$tmp/stderr.txt" 'FAKE_KEY'
+expect "claude was not started"          [ ! -f "$tmp/out/args.txt" ]
+printf 'ANTHROPIC_BASE_URL=https://x.invalid\nANTHROPIC_AUTH_TOKEN=sk-literal\n' > "$tmp/user/engines/leak.env"
+mode=success step --step review-2 --role review --engine leak
+expect "literal key in file exits 2"     is "$rc" 2
+expect "explains where keys go"          file_has "$tmp/stderr.txt" 'FACTORY_KEY_ENV'
+printf 'PATH=/evil\n' > "$tmp/user/engines/path.env"
+mode=success step --step review-2 --role review --engine path
+expect "other variables refused"         is "$rc" 2
+printf 'FACTORY_MODEL=x\nFACTORY_KEY_CMD=printf cmd-key\nFACTORY_KEY_TARGET=ANTHROPIC_API_KEY\n' > "$tmp/user/engines/cmd.env"
+mode=success step --step test-1 --role test --engine cmd
+expect "key command works"               file_has "$tmp/out/env.txt" 'ANTHROPIC_API_KEY=cmd-key'
+expect "test can't edit"                 file_has "$tmp/out/args.txt" 'Edit,Write,NotebookEdit'
+expect "sends the tester prompt"         file_has "$tmp/out/stdin.txt" '# Factory tester'
+
+echo "Project engines and project file win"
+mkdir -p "$repo/.factory/engines"
+printf 'FACTORY_MODEL=opus\n' > "$repo/.factory/engines/sonnet.env"
+printf '## Testing\nRun the magic test command.\n' > "$repo/.factory/project.md"
+mode=success step --step implement --role implement --engine sonnet --allow 'Bash(npm test:*)' --max-turns 33 --timeout 5m
+expect "project engine overrides plugin" file_has "$tmp/out/args.txt" 'opus'
+expect "extra allow rule passed"         file_has "$tmp/out/args.txt" 'Bash(npm test:*)'
+expect "turn limit override"             file_has "$tmp/out/args.txt" '33'
+expect "sends the project file"          file_has "$tmp/out/stdin.txt" 'Run the magic test command.'
+rm -rf "$repo/.factory/engines"
+
+echo "Resume skips the role prompt"
+mode=success step --step fix-1 --role fix --engine sonnet --resume sess-ok
+expect "passes --resume"                 file_has "$tmp/out/args.txt" 'sess-ok'
+expect "no role prompt on resume"        file_hasnt "$tmp/out/stdin.txt" '# Factory implementer'
+expect "task still sent"                 file_has "$tmp/out/stdin.txt" 'Do the thing for #12.'
+
+echo "Failure kinds"
+mode=credit step --step implement --role implement --engine sonnet
+expect "402 exits 1"                     is "$rc" 1
+expect "402 is out_of_usage"             has "$out" '"status":"out_of_usage"'
+mode=ratelimit step --step implement --role implement --engine sonnet
+expect "429 is rate_limited"             has "$out" '"status":"rate_limited"'
+mode=balance-word step --step implement --role implement --engine sonnet
+expect "'balance' text is a plain error" has "$out" '"status":"error"'
+mode=maxturns step --step implement --role implement --engine sonnet
+expect "turn limit is max_turns"         has "$out" '"status":"max_turns"'
+mode=noresult step --step implement --role implement --engine sonnet
+expect "crash is no_result"              has "$out" '"status":"no_result"'
+expect "crash has no result file"        has "$out" '"result_file":null'
+expect "crash keeps the exit code"       has "$out" '"exit_code":3'
+
+echo "Timeout kills a hung step"
+started=$SECONDS
+mode=hang step --step test-1 --role test --engine sonnet --timeout 3s
+expect "hung step is timed_out"          has "$out" '"status":"timed_out"'
+expect "stopped within 30 s"             [ $((SECONDS - started)) -lt 30 ]
+expect "timeout noted in stderr file"    file_has "$repo/.factory/runs/12/test-1.stderr.txt" 'timed out'
+sleep 1
+leftovers() { ps -ef 2>/dev/null | grep -E 'sleep 6(00|11)' | grep -v grep; ps -W 2>/dev/null | grep -i 'ping' ; true; }
+left=$(leftovers)
+expect "child processes stopped too"     is "$left" ""
+[ -n "$left" ] && printf '        left running: %s\n' "$left"
+
+echo "Engine check"
+run --check --engine sonnet
+expect "plan engine usable"              has "$out" '"usable":true'
+run --check --engine fake
+expect "missing key not usable"          has "$out" '"usable":false'
+expect "missing key exits 1"             is "$rc" 1
+out=$(cd "$repo" && FAKE_KEY=k bash "$runner" --check --engine fake 2>"$tmp/stderr.txt")
+expect "never prints the key"            hasnt "$out" '"k"'
+expect "compatible engine with key ok"   has "$out" '"usable":true,"kind":"compatible"'
+run --check --engine nope
+expect "unknown engine exits 2"          is "$rc" 2
+
+echo "Bad arguments"
+run --ticket 12 --step implement --role implement --engine sonnet
+expect "missing --task exits 2"          is "$rc" 2
+step --step implement --role implement --engine sonnet --timeout soon
+expect "bad --timeout exits 2"           is "$rc" 2
+step --step 'x;y' --role implement --engine sonnet
+expect "bad --step exits 2"              is "$rc" 2
+step --step implement --role deploy --engine sonnet
+expect "bad --role exits 2"              is "$rc" 2
+run --ticket 12 --engine
+expect "option without value exits 2"    is "$rc" 2
+
+printf '\n%s passed, %s failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

@@ -1,0 +1,4 @@
+# Test scratch output
+tests/.tmp/
+# Factory run output, if you dogfood the factory on this repo
+.factory/runs/

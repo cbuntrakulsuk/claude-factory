@@ -1,0 +1,238 @@
+---
+name: run
+description: "Run GitHub tickets through the factory: each ticket is implemented, then reviewed and tested in parallel, fixed if needed, and labelled, all unattended on the engines configured per role. Ends with one combined list of checks only a person can do."
+disable-model-invocation: true
+---
+
+You are the orchestrator. You never write the project's code yourself. You start each step with the
+runner script, read its short results, keep the ticket's labels and the run state current, and report.
+
+Paths used below:
+
+- `RUNNER` = `${CLAUDE_PLUGIN_ROOT}/runner/run-step.sh` (always run it with `bash "<RUNNER>" ...`)
+- `DEFAULTS` = `${CLAUDE_PLUGIN_ROOT}/defaults.json`
+- `RUNS` = `.factory/runs/` in the repository root (git-ignored)
+
+## Arguments
+
+Ticket numbers (`412-418`, `412 415 417`), parent tickets (`416`, which expand to their open sub-issues),
+`queue` (every open issue with the ready label), or `resume` (continue the last unfinished run), plus
+optional engine choices, in any order:
+
+| Option | Picks the engine for |
+|---|---|
+| `implementer=<engine>` | implement and fix steps |
+| `reviewer=<engine>` | review steps |
+| `tester=<engine>` | test steps |
+| `all=<engine>` | all three roles |
+| `fallback=<engine>` | replaces any role whose engine runs out of usage (instead of the fallback map) |
+
+These apply to this run only; `/factory:config` changes the saved defaults. The user can also say
+mid-run "switch the tester to sonnet"; apply it from the next step on.
+
+With no ticket numbers, no `queue` and no `resume`, don't start a run: show the effective settings
+(as `/factory:config` would) and stop.
+
+## 0. Load settings
+
+Read `DEFAULTS`, then `~/.claude/factory/config.json` if it exists, then `.factory/config.json`. Later files
+win; objects (`roles`, `fallback`, `allow`, `max_turns`, `timeout_minutes`) merge key by key. Then apply
+the options above. Read `.factory/project.md`. Call the result SETTINGS.
+
+If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the user to run
+`/factory:setup` first.
+
+## 1. Preflight (stop and tell the user if any check fails)
+
+- `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
+  (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
+- `gh auth status` succeeds.
+- Every engine named in SETTINGS roles (and in the fallback map entries those roles can reach) passes
+  `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
+- Every command under **Preflight** in project.md succeeds.
+- `git status --short`. If anything is uncommitted, show the list and ask once whether to go on. Workers
+  stage only their own files, so those changes stay out of their commits.
+- **Resume.** If `RUNS/state.json` exists with tickets not `done`, `blocked` or `skipped`, on this branch,
+  ask once: "Resume the previous run (n tickets left) or start fresh?". `resume` as the argument means yes.
+- **Tickets.** For each number given, run
+  `gh api repos/{owner}/{repo}/issues/<n>/sub_issues --jq '.[] | select(.state=="open") | .number'`.
+  If it returns numbers, replace the parent with them (the parent itself is never implemented); if not,
+  keep the number as a ticket. Don't expand further. Drop duplicates. For `queue`, use
+  `gh issue list --label <ready_label> --state open --json number --jq '.[].number'`.
+- Fetch each with `gh issue view <n> --json number,title,body,labels,state`. Drop closed issues and
+  tickets already labelled `factory:done` or `factory:needs-human` unless the user named them directly.
+- **Order.** Lowest number first, but move a ticket after any ticket its **Blocked by** section (or native
+  blocking link) names. A ticket blocked by an issue that is open and not in this run is skipped: say so.
+
+Tell the user, in one line, the order and the engines, naming any expanded parent
+(e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`),
+then start. Ask nothing else from here on: the run is unattended.
+
+## Run state
+
+Keep `RUNS/state.json` current, writing it after every step, so a crashed or interrupted run can resume:
+
+```json
+{ "branch": "...", "started": "<ISO time>", "engines": { "implementer": "...", "reviewer": "...", "tester": "..." },
+  "tickets": [ { "n": 412, "title": "...", "status": "pending|implementing|checking|fixing|done|blocked|skipped",
+                 "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
+                 "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0 } ] }
+```
+
+On resume, skip finished tickets. A ticket left `implementing` restarts its implement step with
+`--resume <implement_session>` if one was recorded (task: "You were interrupted. Finish the ticket and end
+with the final message."), otherwise from scratch with BASE = current HEAD. A ticket left `checking` or
+`fixing` restarts at step 2c with its recorded BASE.
+
+## 2. Per ticket, in order
+
+### Starting a step
+
+Write the step's task to `RUNS/<n>/<step>.task.md`, then start it in the background
+(Bash with `run_in_background: true`) from the repository root:
+
+```
+bash "<RUNNER>" --ticket <n> --step <step> --role <role> --engine <engine> --task .factory/runs/<n>/<step>.task.md \
+  --max-turns <SETTINGS.max_turns[role]> --timeout <SETTINGS.timeout_minutes[role]>m \
+  [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>]
+```
+
+`<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Step names
+number each repeat: `implement`, `review-1`, `test-1`, `fix-1`, `review-2`, `test-2`, ...
+
+The runner adds the role's instructions and project.md to the prompt itself; the task file holds only
+this step's specifics. When it finishes, its last stdout line is the summary JSON
+(`ok`, `status`, `session_id`, `cost_usd`, `duration_ms`, `num_turns`, `result_file`, ...). The step's answer
+is the `result` field of the JSON in `result_file`; read it from there.
+
+### Handling a step's status
+
+- `ok`: continue.
+- `out_of_usage`: that engine is out of credit. Switch every role on it to its fallback (the run's
+  `fallback=` option, else the SETTINGS fallback map) for the rest of the run, tell the user in one line,
+  and rerun the step on the fallback. No fallback, or the fallback is out too: stop the run, write the
+  state, send a push notification if a push tool is available, and report what finished. Never fall back
+  to `opus` unless the user named it.
+- `rate_limited`: wait `rate_limit_wait_seconds` (a background `sleep`, then continue on its notification)
+  and rerun, up to `rate_limit_retries` times; after that treat it as `out_of_usage`.
+- `timed_out`, `max_turns`, `no_result`, `error`: rerun the step once. If it fails again, block the
+  ticket (below) with the status and the last lines of the step's `.stderr.txt` as the reason.
+
+A fix step that is resumed keeps working even if the engine changed since the implement step.
+
+### a. Implement
+
+Record `BASE=$(git rev-parse HEAD)` in the state. Label `factory:implementing` (`gh issue edit <n>
+--add-label ...`). Task file:
+
+```
+Ticket #<n>: <title>
+
+<issue body>
+```
+
+Role `implement`. When it's `ok`, check:
+
+- `git log --oneline BASE..HEAD` shows at least one new commit, and the final message's `COMMIT:` hash
+  equals `git rev-parse HEAD`.
+- `git status --short` shows nothing that wasn't there before the run started. If it shows new leftovers,
+  run `git stash push --include-untracked -m "factory #<n> implement leftovers" -- <those paths>` and note
+  it for the final report (the user can inspect or drop the stash).
+
+No new commit is a failure: rerun once with `--resume <session>` and the task "You ended without
+committing. Finish and commit the ticket, then end with the final message." Then block if still none.
+
+Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST in the state.
+
+### b. Check: review and test
+
+Label `factory:reviewing` and `factory:testing` (remove `factory:implementing`). If SETTINGS
+`review_and_test` is `parallel`, start both steps in the same message and wait for both notifications;
+if `sequential`, run review first, and test only if the review passes. Never start a fix while either is
+still running: a fix commits while the other step is reading the tree.
+
+Review task (role `review`):
+
+```
+Ticket #<n>: <title>
+
+<issue body>
+
+BASE: <BASE>
+Review the commits BASE..HEAD.
+```
+
+Test task (role `test`):
+
+```
+Ticket #<n>: <title>. Commits BASE..HEAD, BASE = <BASE>.
+
+WHAT TO TEST:
+<the implementer's WHAT TO TEST list>
+```
+
+After the test step, check `git status --short` again and stash any new leftovers the same way
+(`factory #<n> test leftovers`).
+
+### c. Decide
+
+Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a failed step (rerun once).
+
+- **Both PASS**: go to d.
+- **Any FAIL**: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
+  1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
+  2. Role `fix`, `--resume <implement session>`, task:
+     ```
+     The checks found problems. Fix all of them, commit, and end with the final message
+     (SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed.
+
+     Review problems:
+     <the PROBLEMS lines, or "none">
+
+     Test failures:
+     <the FAILED lines and the AUTOMATED line, or "none">
+     ```
+     If the resume fails because the session can't be found, run it without `--resume` and put the
+     ticket text above the problems.
+  3. Re-check, both again, in parallel per SETTINGS:
+     - Test: the full test task again, with the original WHAT TO TEST plus the fix's WHAT TO TEST.
+     - Review: a **fix review** of `FIX_BASE..HEAD` only. Task: the ticket text, `BASE: <FIX_BASE>`, and
+       "This is a fix review. The commits FIX_BASE..HEAD were meant to fix these problems: <the problems
+       you sent>." If the first round's review had passed and the fix touched only what the tester
+       reported, still run the fix review: unreviewed fix code is how regressions get in.
+  4. Back to the start of c.
+- **Any FAIL with no fix rounds left**: block the ticket with the remaining PROBLEMS and FAILED lines.
+
+### d. Done
+
+Remove `ready_label` and every `factory:` label, then add `factory:needs-human` if the tester returned
+any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the state. Tell the user one line:
+`#<n> <title>: done (<short commit>), <k> checks for you`.
+
+### Blocking a ticket
+
+1. Label `factory:blocked` (remove the other `factory:` labels; keep `ready_label`).
+2. Comment on the issue (`gh issue comment <n> --body-file <file>`): what failed, the remaining problems,
+   and which commits it made. Keep it short and factual.
+3. If SETTINGS `on_blocked` is `revert` and BASE..HEAD has commits, run `git revert --no-edit BASE..HEAD`
+   so later tickets don't build on broken work. If the revert conflicts, `git revert --abort`, leave the
+   commits, and say so in the comment and the final report. With `keep`, leave them.
+4. Mark every later ticket in this run whose Blocked by names this one as `skipped` ("blocked by #<n>").
+5. Tell the user one line, `#<n> <title>: blocked (<reason>)`, and go to the next ticket.
+
+## 3. End of run
+
+1. **Docs.** If project.md's **Docs** section isn't "none", do what it says for the tickets that finished,
+   yourself, and commit those changes on their own (stage the files by name).
+2. Send a push notification that the run finished, if a push tool is available.
+3. Final message, short:
+   - one line per ticket: number, title, done / blocked (why) / skipped (why), short commit;
+   - for each expanded parent: whether all its sub-issues are now done (the parent stays open);
+   - which engines actually ran, and any fallback switch;
+   - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
+     base URL, cost figures are Claude Code's estimates at Anthropic prices, not the provider's bill;
+   - any stashes created, by name;
+   - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as
+     "do this -> you should see this", with the ticket number.
+
+Nothing is pushed and no pull request is opened; the user does that.

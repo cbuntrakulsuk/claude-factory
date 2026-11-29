@@ -1,0 +1,33 @@
+{
+  "_help": "Built-in defaults. Don't edit this file: override any key in ~/.claude/factory/config.json (all your projects) or .factory/config.json (one project). Later files win; objects merge one level deep. See README.md, Configuration.",
+  "roles": {
+    "implementer": "sonnet",
+    "reviewer": "sonnet",
+    "tester": "sonnet"
+  },
+  "fallback": {},
+  "ready_label": "ready-for-agent",
+  "allow": {
+    "implement": [],
+    "review": [],
+    "test": []
+  },
+  "max_turns": {
+    "implement": 200,
+    "fix": 120,
+    "review": 60,
+    "test": 150
+  },
+  "timeout_minutes": {
+    "implement": 60,
+    "fix": 40,
+    "review": 20,
+    "test": 45
+  },
+  "max_budget_usd": null,
+  "max_fix_rounds": 2,
+  "review_and_test": "parallel",
+  "on_blocked": "revert",
+  "rate_limit_retries": 2,
+  "rate_limit_wait_seconds": 60
+}

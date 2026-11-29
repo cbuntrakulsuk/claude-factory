@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+# run-step.sh: run one factory step as a headless Claude Code session.
+#
+# Usage (from anywhere inside the project's git repository):
+#   run-step.sh --ticket 12 --step implement --role implement --engine sonnet --task <file> [options]
+#   run-step.sh --check --engine deepseek        resolve an engine and report on it; runs nothing
+#
+# Required for a step:
+#   --ticket <n>          GitHub issue number
+#   --step <name>         name for this step's files, e.g. implement, review-1, test-2, fix-1
+#   --role <role>         implement | fix | review | test (decides prompt, permissions and limits)
+#   --engine <name>       an engine file name, without .env (see README.md, Engines)
+#   --task <file>         markdown with this step's task: ticket text, BASE, what to test, problems
+# Options:
+#   --resume <id>         continue an earlier session (fix steps); the role prompt is not re-sent
+#   --allow <rule>        extra allowed permission rule, repeatable, e.g. 'Bash(npm test:*)'
+#   --max-turns <n>       turn limit (default per role: implement 200, fix 120, review 60, test 150)
+#   --timeout <t>         wall-clock limit: 45 or 45m (minutes), 90s (seconds); the step is killed
+#                         when it runs out (default per role: implement 60m, fix 40m, review 20m, test 45m)
+#   --max-budget <usd>    spend limit passed to claude --max-budget-usd (API billing only)
+#
+# Writes, under .factory/runs/<ticket>/:
+#   <step>.prompt.md     the full prompt that was sent
+#   <step>.jsonl         the live event stream (tail -f it to watch the step)
+#   <step>.stderr.txt    claude's stderr
+#   <step>.result.json   the final result event, verbatim (its "result" field is the step's answer)
+#   <step>.summary.json  the one-line summary this script prints last
+#
+# Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup.
+#
+# Environment: FACTORY_USER_DIR (default ~/.claude/factory) holds your own engines/ and config.json.
+# FACTORY_CLAUDE_BIN overrides the claude command (used by the tests).
+
+set -uo pipefail
+
+die() { printf 'run-step: %s\n' "$*" >&2; exit 2; }
+need_arg() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
+join_by() { local sep=$1 out="" item; shift; for item in "$@"; do out="${out:+$out$sep}$item"; done; printf '%s' "$out"; }
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+plugin_root=$(cd "$script_dir/.." && pwd)
+user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
+claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
+
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" check=false
+allow=()
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --ticket)     need_arg "$@"; ticket=$2; shift 2 ;;
+    --step)       need_arg "$@"; step=$2; shift 2 ;;
+    --role)       need_arg "$@"; role=$2; shift 2 ;;
+    --engine)     need_arg "$@"; engine=$2; shift 2 ;;
+    --task)       need_arg "$@"; task=$2; shift 2 ;;
+    --resume)     need_arg "$@"; resume=$2; shift 2 ;;
+    --allow)      need_arg "$@"; allow+=("$2"); shift 2 ;;
+    --max-turns)  need_arg "$@"; max_turns=$2; shift 2 ;;
+    --timeout)    need_arg "$@"; timeout=$2; shift 2 ;;
+    --max-budget) need_arg "$@"; budget=$2; shift 2 ;;
+    --check)      check=true; shift ;;
+    -h|--help)    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *)            die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+[ -n "$engine" ] || die "--engine is required"
+[[ "$engine" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad engine name: $engine"
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+cd "$root" || die "cannot enter $root"
+
+# ---------------------------------------------------------------------------------------------
+# Engine: the first <engine>.env found in the project, then your user folder, then the plugin.
+# ---------------------------------------------------------------------------------------------
+engine_file=""
+for dir in "$root/.factory/engines" "$user_dir/engines" "$plugin_root/engines"; do
+  if [ -f "$dir/$engine.env" ]; then engine_file="$dir/$engine.env"; break; fi
+done
+[ -n "$engine_file" ] || die "engine '$engine' not found. Looked for $engine.env in .factory/engines/, $user_dir/engines/ and the plugin's engines/. Copy one from the plugin's engines/examples/."
+
+eng_keys=() eng_vals=()
+f_model="" f_key_env="" f_key_cmd="" f_key_target="ANTHROPIC_AUTH_TOKEN" f_keep="" kind="plan"
+lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+  lineno=$((lineno + 1))
+  line=${line%$'\r'}
+  line="${line#"${line%%[![:space:]]*}"}"
+  case "$line" in ''|'#'*) continue ;; esac
+  case "$line" in 'export '*) line=${line#export } ;; esac
+  key=${line%%=*} val=${line#*=}
+  [ "$key" != "$line" ] || die "$engine_file:$lineno: expected NAME=value"
+  [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "$engine_file:$lineno: bad variable name '$key'"
+  case "$val" in \"*\") val=${val#\"}; val=${val%\"} ;; \'*\') val=${val#\'}; val=${val%\'} ;; esac
+  case "$key" in
+    FACTORY_MODEL)      f_model=$val ;;
+    FACTORY_KEY_ENV)    f_key_env=$val ;;
+    FACTORY_KEY_CMD)    f_key_cmd=$val ;;
+    FACTORY_KEY_TARGET) f_key_target=$val ;;
+    FACTORY_KEEP_ENV)   f_keep=$val ;;
+    FACTORY_*)          die "$engine_file:$lineno: unknown setting $key" ;;
+    ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY)
+      die "$engine_file:$lineno: don't put keys in engine files; use FACTORY_KEY_ENV or FACTORY_KEY_CMD" ;;
+    ANTHROPIC_*|CLAUDE_*)
+      eng_keys+=("$key"); eng_vals+=("$val")
+      [ "$key" = ANTHROPIC_BASE_URL ] && kind="compatible" ;;
+    *) die "$engine_file:$lineno: $key is not allowed; engine files set only ANTHROPIC_*, CLAUDE_* and FACTORY_* names" ;;
+  esac
+done < "$engine_file"
+
+case "$f_key_target" in ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY) ;; *)
+  die "$engine_file: FACTORY_KEY_TARGET must be ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY" ;; esac
+
+# The key is read now, before the inherited environment is cleared below.
+token="" key_status="none" key_problem=""
+if [ -n "$f_key_cmd" ]; then
+  if token=$(bash -c "$f_key_cmd" 2>/dev/null); then
+    token=$(printf '%s' "$token" | tr -d '\r\n')
+  else
+    token=""
+  fi
+  [ -n "$token" ] && key_status="ok" || { key_status="missing"; key_problem="FACTORY_KEY_CMD printed no key"; }
+elif [ -n "$f_key_env" ]; then
+  [[ "$f_key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$engine_file: bad FACTORY_KEY_ENV name '$f_key_env'"
+  eval "token=\${$f_key_env-}"
+  [ -n "$token" ] && key_status="ok" || { key_status="missing"; key_problem="environment variable $f_key_env is empty"; }
+elif [ "$kind" = compatible ]; then
+  key_status="missing"; key_problem="a compatible engine needs FACTORY_KEY_ENV or FACTORY_KEY_CMD"
+fi
+
+if $check; then
+  version=$("$claude_bin" --version 2>/dev/null | head -n 1) || version=""
+  model=$f_model
+  for i in ${eng_keys[@]+"${!eng_keys[@]}"}; do [ "${eng_keys[$i]}" = ANTHROPIC_MODEL ] && model=${eng_vals[$i]}; done
+  usable=true problem=$key_problem
+  [ "$key_status" = missing ] && usable=false
+  if [ -z "$version" ]; then usable=false; problem="${problem:+$problem; }claude CLI not found ($claude_bin)"; fi
+  printf '{"engine":"%s","usable":%s,"kind":"%s","file":"%s","model":"%s","key":"%s","problem":"%s","claude":"%s"}\n' \
+    "$engine" "$usable" "$kind" "$engine_file" "${model:-default}" "$key_status" "$problem" "${version:-missing}"
+  $usable && exit 0 || exit 1
+fi
+
+[ "$key_status" = missing ] && die "engine '$engine': $key_problem"
+
+# ---------------------------------------------------------------------------------------------
+# Step arguments
+# ---------------------------------------------------------------------------------------------
+[[ "$ticket" =~ ^[0-9]+$ ]] || die "--ticket must be an issue number"
+[[ "$step" =~ ^[a-z]+(-[0-9]+)?$ ]] || die "--step must look like implement, review-1 or fix-2"
+case "$role" in
+  implement) role_prompt=implementer; d_turns=200; d_timeout=60m ;;
+  fix)       role_prompt=implementer; d_turns=120; d_timeout=40m ;;
+  review)    role_prompt=reviewer;    d_turns=60;  d_timeout=20m ;;
+  test)      role_prompt=tester;      d_turns=150; d_timeout=45m ;;
+  *)         die "--role must be implement, fix, review or test" ;;
+esac
+[ -n "$task" ] && [ -f "$task" ] || die "--task must name an existing file"
+max_turns=${max_turns:-$d_turns}
+[[ "$max_turns" =~ ^[0-9]+$ ]] || die "--max-turns must be a number"
+timeout=${timeout:-$d_timeout}
+[[ "$timeout" =~ ^([0-9]+)([sm]?)$ ]] || die "--timeout must look like 45, 45m or 90s"
+timeout_s=$(( 10#${BASH_REMATCH[1]} ))
+[ "${BASH_REMATCH[2]}" = s ] || timeout_s=$(( timeout_s * 60 ))
+[ "$timeout_s" -gt 0 ] || die "--timeout must be more than zero"
+[ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
+
+# ---------------------------------------------------------------------------------------------
+# Permissions. Deny rules win over allow rules, so --allow can't reopen anything denied here.
+# ---------------------------------------------------------------------------------------------
+read_tools=(Read Glob Grep TodoWrite
+  'Bash(git status:*)' 'Bash(git diff:*)' 'Bash(git log:*)' 'Bash(git show:*)' 'Bash(git blame:*)'
+  'Bash(git rev-parse:*)' 'Bash(git ls-files:*)' 'Bash(gh issue view:*)' 'Bash(gh issue list:*)'
+  'Bash(ls:*)' 'Bash(cat:*)' 'Bash(head:*)' 'Bash(tail:*)' 'Bash(wc:*)' 'Bash(grep:*)')
+deny_always=(
+  'Bash(git push:*)' 'Bash(git checkout:*)' 'Bash(git switch:*)' 'Bash(git reset:*)' 'Bash(git rebase:*)'
+  'Bash(git merge:*)' 'Bash(git stash:*)' 'Bash(git clean:*)' 'Bash(git restore:*)' 'Bash(git revert:*)'
+  'Bash(git cherry-pick:*)' 'Bash(git branch:*)' 'Bash(git tag:*)' 'Bash(git config:*)' 'Bash(git remote:*)'
+  'Bash(git add -A:*)' 'Bash(git add --all:*)' 'Bash(git add -u:*)' 'Bash(git add --update:*)'
+  'Bash(git add .)' 'Bash(git add -- .)' 'Bash(git commit -a:*)' 'Bash(git commit --all:*)'
+  'Bash(git commit --amend:*)'
+  'Bash(gh pr:*)' 'Bash(gh issue edit:*)' 'Bash(gh issue close:*)' 'Bash(gh issue comment:*)'
+  'Bash(gh issue create:*)' 'Bash(gh issue delete:*)' 'Bash(gh repo:*)' 'Bash(gh api:*)' 'Bash(gh label:*)'
+  'Bash(gh release:*)' 'Bash(rm:*)' 'Bash(rmdir:*)')
+no_write=(Edit Write NotebookEdit 'Bash(git add:*)' 'Bash(git commit:*)')
+
+case "$role" in
+  implement|fix)
+    allowed=("${read_tools[@]}" Edit Write NotebookEdit Skill Agent 'Bash(git add:*)' 'Bash(git commit:*)')
+    denied=("${deny_always[@]}")
+    mode=acceptEdits ;;
+  review)
+    allowed=("${read_tools[@]}")
+    denied=("${deny_always[@]}" "${no_write[@]}" Agent)
+    mode=default ;;
+  test)
+    allowed=("${read_tools[@]}" Skill)
+    denied=("${deny_always[@]}" "${no_write[@]}")
+    mode=default ;;
+esac
+allowed+=(${allow[@]+"${allow[@]}"})
+
+# ---------------------------------------------------------------------------------------------
+# Prompt and output files
+# ---------------------------------------------------------------------------------------------
+run_dir_rel=".factory/runs/$ticket"
+run_dir="$root/$run_dir_rel"
+mkdir -p "$run_dir" || die "cannot create $run_dir"
+# Run output never belongs in git, even in a project where /factory:setup hasn't written .factory/.gitignore.
+[ -f "$root/.factory/runs/.gitignore" ] || printf '*\n' > "$root/.factory/runs/.gitignore"
+prompt_file="$run_dir/$step.prompt.md"
+log="$run_dir/$step.jsonl"
+err="$run_dir/$step.stderr.txt"
+result_file="$run_dir/$step.result.json"
+summary_file="$run_dir/$step.summary.json"
+rm -f "$log" "$err" "$result_file" "$summary_file"
+
+{
+  if [ -z "$resume" ]; then
+    cat "$plugin_root/roles/$role_prompt.md"
+    printf '\n\n# Project\n\n'
+    if [ -f "$root/.factory/project.md" ]; then cat "$root/.factory/project.md"
+    else printf '(This project has no .factory/project.md. Use CLAUDE.md and the repository itself.)\n'; fi
+    printf '\n\n# Your task\n\n'
+  fi
+  cat "$task"
+} > "$prompt_file" || die "cannot write $prompt_file"
+
+args=(-p --output-format stream-json --verbose
+  --permission-mode "$mode" --max-turns "$max_turns"
+  --allowedTools "$(join_by , "${allowed[@]}")"
+  --disallowedTools "$(join_by , "${denied[@]}")")
+[ -n "$f_model" ] && args+=(--model "$f_model")
+[ -n "$resume" ] && args+=(--resume "$resume")
+[ -n "$budget" ] && args+=(--max-budget-usd "$budget")
+
+# ---------------------------------------------------------------------------------------------
+# Launch. A step started from inside Claude Code (the desktop app, an IDE, another session)
+# inherits that session's CLAUDE*/ANTHROPIC* variables, which would override the engine's
+# endpoint, key and account. Clear them for the child only, keeping CLAUDE_CONFIG_DIR (where the
+# CLI's own sign-in lives) and anything the engine lists in FACTORY_KEEP_ENV.
+# ---------------------------------------------------------------------------------------------
+launch() {
+  local keep=" CLAUDE_CONFIG_DIR $f_keep " name i
+  while IFS= read -r name; do
+    case "$keep" in *" $name "*) ;; *) unset "$name" ;; esac
+  done < <( { compgen -e 2>/dev/null || env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'; } |
+            grep -E '^(CLAUDE|ANTHROPIC)|^USE_(LOCAL|STAGING)_OAUTH$')
+  for i in ${eng_keys[@]+"${!eng_keys[@]}"}; do export "${eng_keys[$i]}=${eng_vals[$i]}"; done
+  [ -n "$token" ] && export "$f_key_target=$token"
+  exec "$claude_bin" "${args[@]}" < "$prompt_file" > "$log" 2> "$err"
+}
+
+kill_tree() {
+  # The step runs in its own process group (set -m below), so one signal reaches claude and every
+  # command it started. Native Windows children (claude.exe and what it spawns under Git Bash) are
+  # outside POSIX process groups and are stopped through taskkill on the Windows process tree.
+  local pid=$1 winpid=""
+  [ -r "/proc/$pid/winpid" ] && winpid=$(cat "/proc/$pid/winpid" 2>/dev/null)
+  if [ -n "$winpid" ] && command -v taskkill >/dev/null 2>&1; then
+    taskkill //F //T //PID "$winpid" >/dev/null 2>&1
+  fi
+  kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
+  sleep 2
+  kill -KILL -- "-$pid" >/dev/null 2>&1
+  kill -KILL "$pid" >/dev/null 2>&1
+  return 0
+}
+
+started=$SECONDS
+set -m            # give the step its own process group, so a timeout can stop all of it
+launch &
+pid=$!
+set +m
+timed_out=false
+while kill -0 "$pid" 2>/dev/null; do
+  if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
+    timed_out=true
+    printf 'run-step: timed out after %ss; stopping the step\n' "$timeout_s" >> "$err"
+    kill_tree "$pid"
+    break
+  fi
+  sleep 2
+done
+wait "$pid" 2>/dev/null
+exit_code=$?
+elapsed=$((SECONDS - started))
+
+# ---------------------------------------------------------------------------------------------
+# Summary. Only top-level scalars are pulled out of the result event; the answer text stays in
+# <step>.result.json for the orchestrator to read.
+# ---------------------------------------------------------------------------------------------
+result_line=$(grep '"type":"result"' "$log" 2>/dev/null | tail -n 1)
+[ -n "$result_line" ] && printf '%s\n' "$result_line" > "$result_file"
+
+field() {
+  local m
+  m=$(printf '%s' "$result_line" | grep -oE "\"$1\":[[:space:]]*(\"[^\"]*\"|[^,}]*)" | head -n 1)
+  m=${m#*:}
+  m="${m#"${m%%[![:space:]]*}"}"
+  m=${m#\"}; m=${m%\"}
+  printf '%s' "$m"
+}
+jstr() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=$(printf '%s' "$s" | tr '\r\n\t' '   '); printf '"%s"' "$s"; }
+jnum() { case "$1" in ''|null|*[!0-9.eE+-]*) printf 'null' ;; *) printf '%s' "$1" ;; esac; }
+jopt() { [ -n "$1" ] && jstr "$1" || printf 'null'; }
+
+is_error=$(field is_error)
+subtype=$(field subtype)
+session_id=$(field session_id)
+cost=$(field total_cost_usd)
+duration_ms=$(field duration_ms)
+num_turns=$(field num_turns)
+api_status=$(field api_error_status)
+
+# Engine trouble is judged only on runs that errored, and from the API status first: matching
+# loose words like "balance" or "credit" in ordinary output caused false engine switches before.
+out_of_usage=false rate_limited=false
+if [ -z "$result_line" ] || [ "$is_error" != false ]; then
+  haystack="$result_line $(tail -n 40 "$err" 2>/dev/null)"
+  if [ "$api_status" = 402 ] || printf '%s' "$haystack" | grep -qiE \
+      'insufficient[ _-]?(balance|credit|funds|quota)|credit balance is too low|usage limit|out of (credits|usage)|quota (exceeded|exhausted)'; then
+    out_of_usage=true
+  elif [ "$api_status" = 429 ] || [ "$api_status" = 529 ] || printf '%s' "$haystack" | grep -qiE \
+      'rate[ _-]?limit|too many requests|overloaded'; then
+    rate_limited=true
+  fi
+fi
+
+ok=false
+if $timed_out; then status=timed_out
+elif $out_of_usage; then status=out_of_usage
+elif $rate_limited; then status=rate_limited
+elif [ -z "$result_line" ]; then status=no_result
+elif [ "$is_error" = false ] && [ "$subtype" = success ]; then status=ok; ok=true
+elif [ "$subtype" = error_max_turns ]; then status=max_turns
+else status=error
+fi
+
+summary=$(printf '{"ok":%s,"status":"%s","ticket":%s,"step":"%s","role":"%s","engine":"%s","session_id":%s,"cost_usd":%s,"duration_ms":%s,"elapsed_s":%s,"num_turns":%s,"subtype":%s,"api_error_status":%s,"exit_code":%s,"result_file":%s,"log":%s}' \
+  "$ok" "$status" "$ticket" "$step" "$role" "$engine" "$(jopt "$session_id")" "$(jnum "$cost")" \
+  "$(jnum "$duration_ms")" "$elapsed" "$(jnum "$num_turns")" "$(jopt "$subtype")" "$(jnum "$api_status")" \
+  "$exit_code" "$([ -n "$result_line" ] && jstr "$run_dir_rel/$step.result.json" || printf 'null')" \
+  "$(jstr "$run_dir_rel/$step.jsonl")")
+printf '%s\n' "$summary" > "$summary_file"
+printf '%s\n' "$summary"
+$ok && exit 0 || exit 1

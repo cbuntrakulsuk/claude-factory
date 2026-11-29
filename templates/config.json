@@ -1,0 +1,14 @@
+{
+  "_help": "Factory settings for this project. Any key from the plugin's defaults.json can be set here. Engines are names of engine files (see README.md, Engines). allow.* lists extra Claude Code permission rules for each role, e.g. \"Bash(npm test:*)\".",
+  "roles": {
+    "implementer": "sonnet",
+    "reviewer": "sonnet",
+    "tester": "sonnet"
+  },
+  "fallback": {},
+  "allow": {
+    "implement": [],
+    "review": [],
+    "test": []
+  }
+}

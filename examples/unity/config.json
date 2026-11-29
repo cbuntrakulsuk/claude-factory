@@ -1,0 +1,16 @@
+{
+  "_help": "Factory settings for a Unity project driven through the Unity CLI. Copy to .factory/config.json.",
+  "roles": {
+    "implementer": "sonnet",
+    "reviewer": "sonnet",
+    "tester": "sonnet"
+  },
+  "allow": {
+    "implement": ["Bash(unity:*)", "Bash(unity.exe:*)"],
+    "review": [],
+    "test": ["Bash(unity:*)", "Bash(unity.exe:*)"]
+  },
+  "timeout_minutes": {
+    "test": 60
+  }
+}
