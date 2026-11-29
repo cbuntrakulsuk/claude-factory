@@ -5,6 +5,8 @@
   "author": {
     "name": "Chad Buntrakulsuk"
   },
+  "homepage": "https://github.com/cbuntrakulsuk/claude-factory",
+  "repository": "https://github.com/cbuntrakulsuk/claude-factory",
   "license": "MIT",
   "keywords": [
     "workflow",

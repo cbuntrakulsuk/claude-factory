@@ -51,7 +51,7 @@ checks only a person can do.
 In Claude Code:
 
 ```
-/plugin marketplace add <owner>/claude-factory
+/plugin marketplace add cbuntrakulsuk/claude-factory
 /plugin install factory@claude-factory
 ```
 
