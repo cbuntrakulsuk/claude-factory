@@ -118,11 +118,11 @@ if [ -n "$f_key_cmd" ]; then
   else
     token=""
   fi
-  [ -n "$token" ] && key_status="ok" || { key_status="missing"; key_problem="FACTORY_KEY_CMD printed no key"; }
+  if [ -n "$token" ]; then key_status="ok"; else key_status="missing"; key_problem="FACTORY_KEY_CMD printed no key"; fi
 elif [ -n "$f_key_env" ]; then
   [[ "$f_key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$engine_file: bad FACTORY_KEY_ENV name '$f_key_env'"
   eval "token=\${$f_key_env-}"
-  [ -n "$token" ] && key_status="ok" || { key_status="missing"; key_problem="environment variable $f_key_env is empty"; }
+  if [ -n "$token" ]; then key_status="ok"; else key_status="missing"; key_problem="environment variable $f_key_env is empty"; fi
 elif [ "$kind" = compatible ]; then
   key_status="missing"; key_problem="a compatible engine needs FACTORY_KEY_ENV or FACTORY_KEY_CMD"
 fi
