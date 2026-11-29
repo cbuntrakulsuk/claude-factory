@@ -62,8 +62,9 @@ Then, in each repository you want to use it in:
 ```
 
 Setup checks your tools, reads the codebase to draft `.factory/project.md` (how to build, test and look
-at the product) and `.factory/config.json`, asks you to confirm them, offers to create the labels, and
-checks every engine. Commit the `.factory/` files it writes; run output goes to `.factory/runs/`, which
+at the product) and `.factory/config.json`, and runs the commands in them to check they work, including
+the test suite once to record which tests already fail. It then shows you the drafts, the results and
+the labels it would create, and writes nothing until you confirm. Last, it checks every engine. Commit the `.factory/` files it writes; run output goes to `.factory/runs/`, which
 is git-ignored.
 
 ## Use

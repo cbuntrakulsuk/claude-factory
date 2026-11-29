@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1
+
+Fixes from the first real `/factory:setup` run.
+
+- Setup writes nothing and creates no labels until you confirm. The drafts, the verification results and
+  the labels to create are shown together, with one question, instead of files being written first.
+- New verify step: setup runs the Preflight commands, the quick read-only Checks and Testing commands,
+  and (when it takes under about 5 minutes) the test suite once, so the known-failures list comes from a
+  real result rather than from memory. Anything not run is reported as unverified.
+- The optional `tdd` check looks only at the skills available in the session, so it no longer reports
+  contradicting results.
+
 ## 0.1.0
 
 First public version, rebuilt from a single-project skill.

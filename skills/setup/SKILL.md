@@ -1,11 +1,15 @@
 ---
 name: setup
-description: "Set up the factory in this repository: check the tools it needs, draft .factory/project.md and .factory/config.json from the codebase, create the GitHub labels, and check every engine. Run once per project, and again to update."
+description: "Set up the factory in this repository: check the tools it needs, draft .factory/project.md and .factory/config.json from the codebase, verify the commands they contain, and, after you confirm, write them and create the GitHub labels. Run once per project, and again to update."
 disable-model-invocation: true
 ---
 
 Set this repository up for `/factory:run`. Work through the steps in order and keep the user informed in
-short lines. Ask only where a step says to. Plugin files are under `${CLAUDE_PLUGIN_ROOT}`.
+short lines. Plugin files are under `${CLAUDE_PLUGIN_ROOT}`.
+
+**Nothing is written and nothing is created until step 5.** Steps 1 to 4 only read and run checks. Don't
+write any file in `.factory/` and don't create any label before the user has answered the question in
+step 5, even if the drafts look obviously right. That question is the only one setup asks.
 
 ## 1. Check the tools
 
@@ -21,16 +25,16 @@ Run these and collect the results into one table (tool, status, how to fix):
 
 A failed **git**, **GitHub** or **claude** check stops setup: show the table and how to fix each failure.
 
-Optional: if no `tdd` skill is available in this session, say in one line that the implementer works
-without it but uses it for test-first work when it's installed. Don't install anything.
+Optional skills: look at the skills listed as available in this session, and only there. If one named
+`tdd` is listed, say the implementer will use it for test-first work; if not, say in one line that the
+implementer works without it. Don't search the disk for skills and don't install anything.
 
 ## 2. Look at the project
 
 If `.factory/project.md` or `.factory/config.json` already exists, read them: this is an update. Keep
-what the user wrote and change only what's missing or clearly out of date; show the differences before
-writing.
+what the user wrote and change only what's missing or clearly out of date.
 
-Otherwise, find out how the project builds and tests, from the files that exist:
+Otherwise, find out how the project builds and tests, from the files in the repository:
 
 - `package.json` scripts (`test`, `typecheck`, `lint`, `build`), and which package manager its lockfile implies
 - `pyproject.toml` / `setup.cfg` / `pytest.ini` / `tox.ini`, `Cargo.toml`, `go.mod`, `*.csproj` / `*.sln`,
@@ -41,9 +45,13 @@ Otherwise, find out how the project builds and tests, from the files that exist:
 - `CLAUDE.md`, `CONTRIBUTING.md`, `CODING_STANDARDS.md`, a glossary, ADRs: standards for the reviewer
 - how a person would try the product: a CLI entry point, a dev server, an app
 
-## 3. Draft the two files
+Take facts from the repository. Anything you know only from memory notes or earlier conversations (test
+names, known failures, scene paths, commands) is a guess until step 4 confirms it.
 
-Start from `${CLAUDE_PLUGIN_ROOT}/templates/project.md` and `${CLAUDE_PLUGIN_ROOT}/templates/config.json`.
+## 3. Draft the two files (don't write them yet)
+
+Start from `${CLAUDE_PLUGIN_ROOT}/templates/project.md` and `${CLAUDE_PLUGIN_ROOT}/templates/config.json`,
+and keep the drafts in this conversation.
 
 - **project.md**: fill every section with concrete commands found in step 2. **Testing** must tell the
   tester how to run the automated tests and how to see the product working without a person, and must
@@ -56,20 +64,49 @@ Start from `${CLAUDE_PLUGIN_ROOT}/templates/project.md` and `${CLAUDE_PLUGIN_ROO
   or anything that deploys or publishes: the runner denies those regardless.
   Leave `roles` on the defaults unless the user said otherwise.
 
-Show both drafts to the user and ask once: "Write these as they are, or what should change?" Apply their
-changes, then write:
+Also work out which labels are missing (step 5 lists them): `gh label list --limit 200 --json name --jq '.[].name'`.
+
+## 4. Verify the commands
+
+Run what the drafts tell the workers to run, so the user confirms facts rather than guesses:
+
+- Every **Preflight** command. A failure here is a finding, not a reason to stop: report it.
+- Every command in **Checks** and **Testing** that is quick and read-only: version and status commands,
+  `--help`, typecheck, lint, a dry run, listing tests. Don't start anything that changes files, opens
+  dialogs, needs input, or keeps running (watch modes, dev servers, Play mode).
+- The full automated test suite, once, if it takes no more than about 5 minutes: run it, and set the
+  known-failures list in **Testing** from the tests that actually fail now, replacing any remembered list.
+  If it takes longer or needs something that isn't available, don't run it; mark the list unverified.
+
+Keep a short result per command: `ok`, `failed (<one line why>)`, or `not run (<why>)`. Fix the drafts
+from what you learned: a wrong path, a command that doesn't exist, a test that no longer fails.
+
+## 5. Confirm (the only question)
+
+Show, in one message:
+
+1. the full `project.md` draft and the full `config.json` draft;
+2. the verification results from step 4, with anything `failed` or `not run` called out;
+3. the labels that would be created on `<owner/repo>`, if any.
+
+Then ask once: "Write these files and create these n labels, or what should change?" (leave out the
+labels part if none are missing). Wait for the answer. If the user asks for changes, apply them to the
+drafts and show only what changed, then go on; ask again only if they say to.
+
+## 6. Write and create
+
+Write:
 
 - `.factory/project.md`
 - `.factory/config.json`
 - `.factory/.gitignore` from `${CLAUDE_PLUGIN_ROOT}/templates/gitignore` (it ignores `runs/`)
 
-## 4. Labels
-
-The factory uses these labels; `ready_label` comes from the settings (default `ready-for-agent`):
+Create any missing labels the user agreed to, with
+`gh label create "<name>" --color <color> --description "<description>"`:
 
 | Label | Color | Description |
 |---|---|---|
-| `<ready_label>` | `0e8a16` | Ready for an agent to implement |
+| `<ready_label>` (default `ready-for-agent`) | `0e8a16` | Ready for an agent to implement |
 | `factory:implementing` | `1d76db` | Factory: being implemented |
 | `factory:reviewing` | `5319e7` | Factory: being reviewed |
 | `factory:testing` | `5319e7` | Factory: being tested |
@@ -78,11 +115,7 @@ The factory uses these labels; `ready_label` comes from the settings (default `r
 | `factory:done` | `0e8a16` | Factory: done and checked by the tester |
 | `factory:blocked` | `b60205` | Factory: stopped; see the comment |
 
-List which already exist (`gh label list --limit 200 --json name --jq '.[].name'`). If any are missing,
-ask once, naming the repository: "Create these n labels on <owner/repo>?" On yes, create each with
-`gh label create "<name>" --color <color> --description "<description>"`.
-
-## 5. Engines
+## 7. Engines
 
 For each engine in the effective settings (`roles` and `fallback`, from the plugin defaults, then
 `~/.claude/factory/config.json`, then `.factory/config.json`), run
@@ -94,11 +127,11 @@ For an engine that isn't found or has no key, explain the fix in two lines: copy
 environment variable it names (or set `FACTORY_KEY_CMD` to a command that prints it). Never ask the user
 to paste a key into the chat, and never write a key into any file yourself.
 
-## 6. Finish
+## 8. Finish
 
-Summarize in a few lines: what was written, which labels exist, which engines are ready. Suggest
-committing `.factory/project.md`, `.factory/config.json` and `.factory/.gitignore` (don't commit them
-yourself), and show how to start: `/factory:run <ticket numbers>`.
+Summarize in a few lines: what was written, what was verified and what wasn't, which labels exist, and
+which engines are ready. Suggest committing `.factory/project.md`, `.factory/config.json` and
+`.factory/.gitignore` (don't commit them yourself), and show how to start: `/factory:run <ticket numbers>`.
 
 Tickets work best when each has **acceptance criteria** (a checklist the reviewer checks against) and, if
 it depends on others, a **Blocked by** section listing `#numbers`. Mention that in one line.
