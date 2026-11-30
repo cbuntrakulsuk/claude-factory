@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.5
+
+Plan usage per run.
+
+- New `usage_report` setting (on by default). The orchestrator snapshots your Claude plan's 5-hour and
+  weekly utilization at the start and end of a run (`runner/plan-usage.sh snapshot`: one tiny Haiku
+  call, about two seconds) and the final report says how much each window used, e.g.
+  `5-hour: 62% -> 81%, used 19 points`. The runner also records the usage samples each plan step's
+  log carries (`.factory/runs/usage.log`), so a window that resets mid-run is still counted right.
+
 ## 0.1.4
 
 Watch workers live.

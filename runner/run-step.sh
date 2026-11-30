@@ -30,6 +30,7 @@
 #   <step>.stderr.txt    claude's stderr
 #   <step>.result.json   the final result event, verbatim (its "result" field is the step's answer)
 #   <step>.summary.json  the one-line summary this script prints last
+#   usage.log            plan usage samples from the step's log (see plan-usage.sh)
 #   <step>.automated.txt with --pretest: the test command's output (first line: its exit code)
 #   automated-<sha>.txt  with --pretest: the same, kept per commit so a later test step can reuse it
 #
@@ -350,6 +351,8 @@ done
 wait "$pid" 2>/dev/null
 exit_code=$?
 elapsed=$((SECONDS - started))
+# Plan usage samples from this step, for the run's usage report (see plan-usage.sh).
+bash "$script_dir/plan-usage.sh" record "$log" >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------------------------
 # Summary. Only top-level scalars are pulled out of the result event; the answer text stays in
