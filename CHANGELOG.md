@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4
+
+Watch workers live.
+
+- New `watch` setting (and run option, and runner `--watch` / `FACTORY_WATCH=1`):
+  each step gets a live view of its event stream as readable text (a tab of the Terminal panel when
+  the orchestrator runs in the Claude Code app, else a terminal window opened by the runner), showing the
+  agent's thinking, messages, tool calls, short tool results, refusals and the final verdict. New
+  `runner/watch-step.sh` (also usable by hand: `watch-step.sh <ticket> <step>`) and `watch-step.js`
+  (`--fresh` ignores an earlier attempt's log, for a watcher started before its step). Tool calls
+  are coloured by kind (reading, editing, running, agents) and the verdict is highlighted.
+
 ## 0.1.3
 
 Faster test steps. Profiling real runs showed testers ran the full suite 2 to 4 times per step
