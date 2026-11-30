@@ -27,7 +27,7 @@
   "test_command": null,
   "max_budget_usd": null,
   "max_fix_rounds": 2,
-  "mode": "full",
+  "mode": "auto",
   "review_and_test": "parallel",
   "on_blocked": "revert",
   "close_done": false,

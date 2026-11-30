@@ -14,10 +14,12 @@ reviewing code, and re-checked everything after a fix.
 - A re-test after a fix checks only what failed plus what the fix changed; earlier PASSED and NEEDS
   HUMAN lines are carried over.
 - Default test turn limit lowered from 150 to 80.
-- New `mode` setting: `light` skips the test step. Tickets are implemented and reviewed (and fixed when
-  the review finds problems), every ticket ends `factory:needs-human`, and the run ends with one
-  play-test list of every ticket's WHAT TO TEST steps. A failure the user reports gets a fix round.
-  `/factory:run ... light` or `full` picks it for one run; the default stays `full`.
+- New `mode` setting for which tickets get the test step. `auto` (the new default) decides per ticket
+  after implementing: tickets whose WHAT TO TEST steps check values, rules or state are tested, and
+  tickets about looks, feel and sound (which a tester hands back to a person anyway) aren't. Issue
+  labels `factory:test` / `factory:no-test` force it. `full` tests every ticket (the old behaviour),
+  `light` none. Untested tickets are still reviewed and fixed, end `factory:needs-human`, and the run
+  ends with one play-test list of their WHAT TO TEST steps; a failure the user reports gets a fix round.
 
 ## 0.1.2
 

@@ -17,11 +17,20 @@ Paths used below:
 
 Ticket numbers (`412-418`, `412 415 417`), parent tickets (`416`, which expand to their open sub-issues),
 `queue` (every open issue with the ready label), or `resume` (continue the last unfinished run), plus
-optional `light` or `full` (overrides SETTINGS `mode` for this run) and engine choices, in any order.
+optional `auto`, `light` or `full` (overrides SETTINGS `mode` for this run) and engine choices, in any
+order.
 
-**Modes.** `full` (the default) reviews and tests each ticket. `light` skips the test step: each ticket
-is implemented and reviewed (and fixed if the review finds problems), and the user plays every ticket's
-WHAT TO TEST list once, at the end of the run. In `light` mode the `tester=` option is ignored.
+**Modes.** Every ticket is implemented and reviewed (and fixed if the review finds problems). The mode
+decides which tickets also get the test step:
+
+- `full`: every ticket is tested.
+- `light`: no ticket is tested. The `tester=` option is ignored.
+- `auto` (the default): decided per ticket, after the implement step, from its WHAT TO TEST list (see
+  "Test or not" under 2a). Tickets about values, rules and state are tested; tickets about looks, feel
+  and sound, which a tester would hand back to a person anyway, are not.
+
+A ticket that isn't tested is **untested**: the user plays its whole WHAT TO TEST list once, at the end of
+the run.
 
 | Option | Picks the engine for |
 |---|---|
@@ -51,7 +60,7 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles (leave out the tester in light mode) (and in the fallback map entries those roles can reach) passes
+- Every engine named in SETTINGS roles (leave out the tester in light mode; check it in auto mode) (and in the fallback map entries those roles can reach) passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
 - Every command under **Preflight** in project.md succeeds.
 - `git status --short`. If anything is uncommitted, show the list and ask once whether to go on. Workers
@@ -70,7 +79,7 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 
 Tell the user, in one line, the order and the engines, naming any expanded parent
 (e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
-`... · light: no tester, you play-test at the end`),
+`... · auto: tester only for rules/logic tickets`),
 then start. Ask nothing else from here on: the run is unattended.
 
 ## Run state
@@ -153,10 +162,27 @@ committing. Finish and commit the ticket, then end with the final message." Then
 
 Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST in the state.
 
+**Test or not.** In `full` mode the ticket is tested; in `light` it is untested. In `auto`, decide now and
+record `tested: true|false` and a short `test_reason` in the state:
+
+1. An issue label wins: `factory:test` means tested, `factory:no-test` means untested.
+2. Otherwise read the WHAT TO TEST steps. A step is **checkable** when a tester could see the result
+   without a person's judgment, using the ways **Testing** in project.md gives: a number, a rule's
+   outcome, a state change, a spawned or removed object, an event, a message, a switch turning
+   something on or off. A step is **for a person** when it is about how something looks, feels or
+   sounds, about timing or smoothness, or needs several players or devices (project.md's **Testing**
+   names what it treats as NEEDS HUMAN).
+3. Tested when at least half the steps are checkable, or when the ticket changes game rules, numbers or
+   logic (anything under a rules folder, a scoring or mission change, a new condition). Untested
+   otherwise. When unsure, test.
+
+Tell the user in the ticket's one-line updates which it was and why (e.g. `#430 untested: all 4 steps
+are about looks`).
+
 ### b. Check: review and test
 
-**Light mode:** run only the review step (label `factory:reviewing`, no `factory:testing`), and in c and
-d below treat the test step as not run: there is no test result, no test failures, and no re-test.
+**Untested ticket:** run only the review step (label `factory:reviewing`, no `factory:testing`), and in
+c and d below treat the test step as not run: there is no test result, no test failures, and no re-test.
 
 Label `factory:reviewing` and `factory:testing` (remove `factory:implementing`). If SETTINGS
 `review_and_test` is `parallel`, start both steps in the same message and wait for both notifications;
@@ -189,10 +215,10 @@ After the test step, check `git status --short` again and stash any new leftover
 ### c. Decide
 
 Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a failed step (rerun once).
-In light mode only the review's verdict counts, the fix task's "Test failures" is "none", and step 3
+For an untested ticket only the review's verdict counts, the fix task's "Test failures" is "none", and step 3
 below runs the fix review only.
 
-- **Both PASS** (light: the review passes): go to d.
+- **Both PASS** (untested: the review passes): go to d.
 - **Any FAIL**: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
   1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
   2. Role `fix`, `--resume <implement session>`, task:
@@ -226,7 +252,7 @@ below runs the fix review only.
 Remove `ready_label` and every `factory:` label, then add `factory:needs-human` if the tester returned
 any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the state.
 
-In light mode nothing was play-tested, so the label is always `factory:needs-human` and the ticket's
+For an untested ticket nothing was play-tested, so the label is always `factory:needs-human` and the ticket's
 checks are its whole WHAT TO TEST list: the implementer's, plus each fix's WHAT TO TEST. Store them in
 `needs_human`, each kept as the implementer wrote it, tagged `[<who>]` from the step's own who-plays
 tag (e.g. `Solo:`), matched to **Who checks** in project.md.
@@ -266,7 +292,7 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - any stashes created, by name;
    - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as
      "do this -> you should see this", with the ticket number.
-   - In light mode, instead: a **Play-test** section, one block per finished ticket in run order (later
+   - **Play-test**, when any ticket was untested: one block per finished untested ticket in run order (later
      tickets build on earlier ones), each with its number, title, short commit and its numbered
      WHAT TO TEST steps. Say they were reviewed but not play-tested, and that if a step fails the user
      can tell you the ticket and what they saw: you then run a fix round for it (step 2c, with the

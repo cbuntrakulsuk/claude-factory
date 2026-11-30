@@ -117,6 +117,8 @@ Create any missing labels the user agreed to, with
 | `factory:needs-human` | `d93f0b` | Factory: done, needs a person to check |
 | `factory:done` | `0e8a16` | Factory: done and checked by the tester |
 | `factory:blocked` | `b60205` | Factory: stopped; see the comment |
+| `factory:test` | `c5def5` | Factory: always run the tester (auto mode) |
+| `factory:no-test` | `c5def5` | Factory: skip the tester, a person play-tests (auto mode) |
 
 ## 7. Engines
 
