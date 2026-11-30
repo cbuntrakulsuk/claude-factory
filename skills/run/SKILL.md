@@ -94,10 +94,14 @@ Write the step's task to `RUNS/<n>/<step>.task.md`, then start it in the backgro
 ```
 bash "<RUNNER>" --ticket <n> --step <step> --role <role> --engine <engine> --task .factory/runs/<n>/<step>.task.md \
   --max-turns <SETTINGS.max_turns[role]> --timeout <SETTINGS.timeout_minutes[role]>m \
-  [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>]
+  [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>] \
+  [--pretest '<SETTINGS.test_command>']
 ```
 
-`<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Step names
+`<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Pass `--pretest`
+on test steps only, and only when SETTINGS `test_command` is set: the runner then runs the automated
+suite once before the tester starts (reusing the result for a later test step at the same commit) and
+hands the tester its output, so the tester never runs the full suite itself. Step names
 number each repeat: `implement`, `review-1`, `test-1`, `fix-1`, `review-2`, `test-2`, ...
 
 The runner adds the role's instructions and project.md to the prompt itself; the task file holds only
@@ -195,7 +199,11 @@ Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a 
      If the resume fails because the session can't be found, run it without `--resume` and put the
      ticket text above the problems.
   3. Re-check, both again, in parallel per SETTINGS:
-     - Test: the full test task again, with the original WHAT TO TEST plus the fix's WHAT TO TEST.
+     - Test: a **re-test**, not the full list again. Task: the test task header, then
+       `WHAT TO TEST:` with only the steps that FAILED last round plus the fix's WHAT TO TEST, then
+       `PASSED EARLIER:` with every PASSED line from earlier rounds, then `NEEDS HUMAN EARLIER:` with
+       every earlier NEEDS HUMAN line. The tester copies the earlier lines into its result without
+       re-checking them; the automated suite (run again at the new commit) guards against regressions.
      - Review: a **fix review** of `FIX_BASE..HEAD` only. Task: the ticket text, `BASE: <FIX_BASE>`, and
        "This is a fix review. The commits FIX_BASE..HEAD were meant to fix these problems: <the problems
        you sent>." If the first round's review had passed and the fix touched only what the tester

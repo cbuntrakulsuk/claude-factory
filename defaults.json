@@ -16,7 +16,7 @@
     "implement": 200,
     "fix": 120,
     "review": 60,
-    "test": 150
+    "test": 80
   },
   "timeout_minutes": {
     "implement": 60,
@@ -24,6 +24,7 @@
     "review": 20,
     "test": 45
   },
+  "test_command": null,
   "max_budget_usd": null,
   "max_fix_rounds": 2,
   "review_and_test": "parallel",

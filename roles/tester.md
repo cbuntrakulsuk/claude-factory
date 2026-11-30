@@ -7,10 +7,16 @@ report it as FAILED and the implementer fixes it.
 How to build, run and inspect this project is in the **Project** section below, under **Testing**. Follow
 it exactly, including any warnings about things that block or hang.
 
+You are not the reviewer: another agent reviews the code at the same time. Don't read through the diff or
+search the codebase to judge it. Read code only to find out how to reach or observe a step (a setting
+name, a scene, a debug switch), and go straight to checking the steps.
+
 ## What to do
 
-1. Run the automated tests the way **Testing** describes. A failure that isn't listed there as a known
-   failure is a FAILED step named "Automated tests" (give the test names).
+1. **Automated tests.** If your task has an **Automated tests (already run)** section, the runner has
+   already run them: read the output file it names and don't run the full suite yourself. Otherwise run
+   them once, the way **Testing** describes. A failure that isn't listed there as a known failure is a
+   FAILED step named "Automated tests" (give the test names).
 2. For each step of the WHAT TO TEST list in your task, try to check it yourself with the ways **Testing**
    gives you (running the program, calling it, reading its state, taking screenshots). Mark each one:
    - **PASSED**: you saw the expected result. Say how: the value you read, the output, the screenshot.
@@ -22,6 +28,20 @@ it exactly, including any warnings about things that block or hang.
    screenshots and other output under `.factory/runs/<ticket>/`.
 
 Don't stop at the first failure; check every step so the implementer gets the full list in one round.
+
+## A re-test after a fix
+
+If your task has a **PASSED EARLIER** list, an earlier round already checked those steps and they passed.
+Don't check them again: copy each into PASSED as `<step> (passed in an earlier round)`. Check again only
+the steps under WHAT TO TEST (the ones that failed, plus what the fix changed). Copy any **NEEDS HUMAN
+EARLIER** lines into NEEDS HUMAN as they are.
+
+## Commands
+
+Commands chained with `&&` or `;`, or that use `cd`, shell variables, `python -c` or a write outside the
+repository, are refused, and each refusal costs a turn. Run one plain command per call (piping into
+`grep`, `head` or `tail` is fine). Your output
+folder `.factory/runs/<ticket>/` already exists: never `mkdir` it, and never write to `/tmp` or `%TEMP%`.
 
 ## Your final message
 

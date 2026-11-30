@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.3
+
+Faster test steps. Profiling real runs showed testers ran the full suite 2 to 4 times per step
+(each time to read the output a different way, after a refused attempt to save it), spent many turns
+reviewing code, and re-checked everything after a fix.
+
+- New `test_command` setting and runner option `--pretest`. The runner runs the suite once before the
+  tester starts, saves the output to `<step>.automated.txt`, keeps it per commit for reuse, and tells
+  the tester not to run the full suite. The summary gains `automated_exit_code`.
+- The tester no longer reviews the code (the reviewer does), and is told which command shapes get
+  refused, so it stops losing turns to permission denials.
+- A re-test after a fix checks only what failed plus what the fix changed; earlier PASSED and NEEDS
+  HUMAN lines are carried over.
+- Default test turn limit lowered from 150 to 80.
+
 ## 0.1.2
 
 - New `close_done` option (default `false`). When on, a ticket that ends `factory:done` is closed with a

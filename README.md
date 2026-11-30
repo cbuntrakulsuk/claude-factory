@@ -143,8 +143,9 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `fallback` | `{}` | Engine → engine to switch to when it runs out of usage. |
 | `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
-| `max_turns.<role>` | 200 / 120 / 60 / 150 | Turn limit for implement / fix / review / test. |
+| `max_turns.<role>` | 200 / 120 / 60 / 80 | Turn limit for implement / fix / review / test. |
 | `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
+| `test_command` | `null` | The project's automated test command. When set, the runner runs it once before each test step (reusing the result at the same commit) and gives the tester the output, so the tester never runs the full suite itself. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |

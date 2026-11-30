@@ -97,6 +97,36 @@ mode=success step --step test-1 --role test --engine cmd
 expect "key command works"               file_has "$tmp/out/env.txt" 'ANTHROPIC_API_KEY=cmd-key'
 expect "test can't edit"                 file_has "$tmp/out/args.txt" 'Edit,Write,NotebookEdit'
 expect "sends the tester prompt"         file_has "$tmp/out/stdin.txt" '# Factory tester'
+expect "test turn limit 80"              grep -qx '80' "$tmp/out/args.txt"
+expect "no pretest section without it"   file_hasnt "$tmp/out/stdin.txt" 'The runner already ran the automated tests'
+
+echo "Pretest runs the suite once per commit"
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+sha=$(git -C "$repo" rev-parse HEAD)
+counter="$tmp/pretest-count"
+: > "$counter"
+pt="echo run >> '$counter'; echo '3 passed, 1 failed: FooTest'; exit 1"
+mode=success step --step test-1 --role test --engine sonnet --pretest "$pt"
+expect "step still runs"                 is "$rc" 0
+expect "suite ran once"                  is "$(wc -l < "$counter" | tr -d ' ')" 1
+expect "output saved for the tester"     file_has "$repo/.factory/runs/12/test-1.automated.txt" 'FooTest'
+expect "exit code is the first line"     is "$(head -n 1 "$repo/.factory/runs/12/test-1.automated.txt")" 'exit code: 1'
+expect "kept per commit"                 file_has "$repo/.factory/runs/12/automated-$sha.txt" 'FooTest'
+expect "tester told it already ran"      file_has "$tmp/out/stdin.txt" 'The runner already ran the automated tests'
+expect "tester gets the file path"       file_has "$tmp/out/stdin.txt" '.factory/runs/12/test-1.automated.txt'
+expect "summary has the exit code"       has "$out" '"automated_exit_code":1'
+mode=success step --step test-2 --role test --engine sonnet --pretest "$pt"
+expect "same commit reuses the result"   is "$(wc -l < "$counter" | tr -d ' ')" 1
+expect "reuse is mentioned"              file_has "$tmp/out/stdin.txt" 'reused from an earlier test step'
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
+mode=success step --step test-3 --role test --engine sonnet --pretest "$pt"
+expect "new commit runs it again"        is "$(wc -l < "$counter" | tr -d ' ')" 2
+mode=success step --step review-3 --role review --engine sonnet --pretest "$pt"
+expect "pretest refused off test steps"  is "$rc" 2
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m three
+mode=success step --step test-4 --role test --engine sonnet --pretest "sleep 30" --timeout 3s
+expect "hung pretest is cut short"       file_has "$repo/.factory/runs/12/test-4.automated.txt" 'exit code: 124'
+expect "timed-out pretest not kept"      file_hasnt "$repo/.factory/runs/12/automated-$(git -C "$repo" rev-parse HEAD).txt" 'exit code: 124'
 
 echo "Project engines and project file win"
 mkdir -p "$repo/.factory/engines"
