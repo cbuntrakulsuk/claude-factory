@@ -14,6 +14,11 @@ reviewing code, and re-checked everything after a fix.
 - A re-test after a fix checks only what failed plus what the fix changed; earlier PASSED and NEEDS
   HUMAN lines are carried over.
 - Default test turn limit lowered from 150 to 80.
+- Engines per ticket level: a role can be `{ "simple": "<engine>", "complex": "<engine>" }`. The
+  orchestrator rates each ticket before implementing (rules, networking, shaders, shared code or several
+  systems are complex; contained tuning, data and asset work is simple; unsure is complex; labels
+  `factory:simple` / `factory:complex` force it). A simple ticket that fails implementing twice, or still
+  fails review after one fix round, is escalated to complex. The final report splits time and cost by level.
 - New `mode` setting for which tickets get the test step. `auto` (the new default) decides per ticket
   after implementing: tickets whose WHAT TO TEST steps check values, rules or state are tested, and
   tickets about looks, feel and sound (which a tester hands back to a person anyway) aren't. Issue

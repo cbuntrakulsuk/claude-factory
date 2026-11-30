@@ -169,7 +169,7 @@ expect "timeout noted in stderr file"    file_has "$repo/.factory/runs/12/test-1
 sleep 1
 # ps, not pgrep: under Git Bash only `ps -W` lists native Windows processes such as ping.exe.
 # shellcheck disable=SC2009
-leftovers() { ps -ef 2>/dev/null | grep -E 'sleep 6(00|11)' | grep -v grep; ps -W 2>/dev/null | grep -i 'ping' ; true; }
+leftovers() { ps -ef 2>/dev/null | grep -E 'sleep 6(00|11)' | grep -v grep; ps -W 2>/dev/null | grep -iE '[\/]ping.exe' ; true; }
 left=$(leftovers)
 expect "child processes stopped too"     is "$left" ""
 [ -n "$left" ] && printf '        left running: %s\n' "$left"

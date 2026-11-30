@@ -22,6 +22,10 @@ Keep every other key, and the file's `_help`, as they are.
   (default / user / project). Then list the engines available (below).
 - `<role> <engine>` or `<role>=<engine>`, several at once: set `roles.implementer`, `roles.reviewer` or
   `roles.tester`. Role names: `implementer`, `reviewer`, `tester`; `all` sets the three.
+- `<role>.simple <engine>` / `<role>.complex <engine>`: give a role one engine per ticket level, e.g.
+  `implementer.simple opencode`. Setting one level on a role that has a single engine turns it into
+  `{ "simple": ..., "complex": ... }` with the old engine on the other level. `<role> <engine>` sets it
+  back to one engine for both.
 - `fallback <from> <to>`: set one fallback-map entry; `fallback <from> none` removes it.
 - `<key> <value>` for the plain options: `max_fix_rounds` (number), `mode` (`auto`, `full` or `light`), `review_and_test` (`parallel` or
   `sequential`), `on_blocked` (`revert` or `keep`), `close_done` (`true` or `false`), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),

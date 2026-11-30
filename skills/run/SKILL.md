@@ -41,7 +41,13 @@ the run.
 | `fallback=<engine>` | replaces any role whose engine runs out of usage (instead of the fallback map) |
 
 These apply to this run only; `/factory:config` changes the saved defaults. The user can also say
-mid-run "switch the tester to sonnet"; apply it from the next step on.
+mid-run "switch the tester to sonnet"; apply it from the next step on. An option given as a plain
+engine sets that role for both levels (below).
+
+**Levels.** A role in SETTINGS `roles` is either one engine (`"sonnet"`) or one engine per level of
+ticket: `{ "simple": "opencode", "complex": "sonnet" }`. Each ticket gets a level before it is
+implemented (see "Level" under 2), and each step uses its role's engine for that level. A role given as
+one engine uses it for both levels. When no role has levels, skip the level step entirely.
 
 With no ticket numbers, no `queue` and no `resume`, don't start a run: show the effective settings
 (as `/factory:config` would) and stop.
@@ -49,7 +55,8 @@ With no ticket numbers, no `queue` and no `resume`, don't start a run: show the 
 ## 0. Load settings
 
 Read `DEFAULTS`, then `~/.claude/factory/config.json` if it exists, then `.factory/config.json`. Later files
-win; objects (`roles`, `fallback`, `allow`, `max_turns`, `timeout_minutes`) merge key by key. Then apply
+win; objects (`roles`, `fallback`, `allow`, `max_turns`, `timeout_minutes`) merge key by key (a role's
+value is replaced whole, whether it is one engine or a levels object). Then apply
 the options above. Read `.factory/project.md`. Call the result SETTINGS.
 
 If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the user to run
@@ -60,7 +67,8 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles (leave out the tester in light mode; check it in auto mode) (and in the fallback map entries those roles can reach) passes
+- Every engine named in SETTINGS roles, at both levels (leave out the tester in light mode; check it in
+  auto mode), and in the fallback map entries those engines can reach, passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
 - Every command under **Preflight** in project.md succeeds.
 - `git status --short`. If anything is uncommitted, show the list and ask once whether to go on. Workers
@@ -79,7 +87,8 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 
 Tell the user, in one line, the order and the engines, naming any expanded parent
 (e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
-`... · auto: tester only for rules/logic tickets`),
+`... · auto: tester only for rules/logic tickets`, and with levels
+`implementer opencode/sonnet (simple/complex)`),
 then start. Ask nothing else from here on: the run is unattended.
 
 ## Run state
@@ -90,8 +99,13 @@ Keep `RUNS/state.json` current, writing it after every step, so a crashed or int
 { "branch": "...", "started": "<ISO time>", "engines": { "implementer": "...", "reviewer": "...", "tester": "..." },
   "tickets": [ { "n": 412, "title": "...", "status": "pending|implementing|checking|fixing|done|blocked|skipped",
                  "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
-                 "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0 } ] }
+                 "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0,
+                 "level": "simple|complex", "level_reason": "...", "escalated": false,
+                 "tested": true, "test_reason": "..." } ] }
 ```
+
+`level` is the ticket's current level (it becomes `complex` when escalated); steps run after a resume
+use the engines for the recorded level.
 
 On resume, skip finished tickets. A ticket left `implementing` restarts its implement step with
 `--resume <implement_session>` if one was recorded (task: "You were interrupted. Finish the ticket and end
@@ -134,9 +148,38 @@ is the `result` field of the JSON in `result_file`; read it from there.
 - `rate_limited`: wait `rate_limit_wait_seconds` (a background `sleep`, then continue on its notification)
   and rerun, up to `rate_limit_retries` times; after that treat it as `out_of_usage`.
 - `timed_out`, `max_turns`, `no_result`, `error`: rerun the step once. If it fails again, block the
-  ticket (below) with the status and the last lines of the step's `.stderr.txt` as the reason.
+  ticket (below) with the status and the last lines of the step's `.stderr.txt` as the reason. A simple
+  ticket's implement step escalates instead of blocking (see "Level").
 
 A fix step that is resumed keeps working even if the engine changed since the implement step.
+
+### Level: simple or complex
+
+Only when some role has levels. Before the implement step, decide the ticket's level from the issue
+(title, body, acceptance criteria, labels) and the code it names, and record `level` and a short
+`level_reason`:
+
+1. An issue label wins: `factory:simple` or `factory:complex`.
+2. **Complex** when the ticket touches any of: game rules or logic (scoring, missions, conditions,
+   anything under a rules folder), networking or multiplayer sync, shaders or rendering code, save data
+   or migrations, code shared by many systems, or more than one system at once; or when it has more than
+   about five acceptance criteria, or says it needs design decisions.
+3. **Simple** when it is contained: tuning numbers, data or config, placing assets or decals, text, one
+   isolated script or component, a change that follows an existing pattern the ticket points to.
+4. When unsure, complex.
+
+Tell the user one line: `#<n> simple → <implementer engine>: <reason>` (or complex).
+
+**Escalation.** A simple ticket moves to complex, for the rest of that ticket only, when:
+
+- its implement step fails twice (any failing status, or no commit after the retry). Rerun the
+  implement step from scratch on the complex engine instead of blocking: `git revert --no-edit
+  BASE..HEAD` first if it left commits, and record the new BASE;
+- or its review has failed after one fix round. The next fix round, and every check after it, uses the
+  complex engines.
+
+Set `escalated: true`, say it in one line (`#<n> escalated to complex: <why>`), and don't count the
+escalation itself as a fix round. A complex ticket never moves down.
 
 ### a. Implement
 
@@ -158,7 +201,8 @@ Role `implement`. When it's `ok`, check:
   it for the final report (the user can inspect or drop the stash).
 
 No new commit is a failure: rerun once with `--resume <session>` and the task "You ended without
-committing. Finish and commit the ticket, then end with the final message." Then block if still none.
+committing. Finish and commit the ticket, then end with the final message." Then block if still none
+(a simple ticket escalates instead).
 
 Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST in the state.
 
@@ -287,6 +331,8 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - one line per ticket: number, title, done / blocked (why) / skipped (why), short commit, and closed if so;
    - for each expanded parent: whether all its sub-issues are now done, and whether the parent was closed;
    - which engines actually ran, and any fallback switch;
+   - with levels: each ticket's level (and escalations, with why), and time and cost split by level, so
+     the user can see whether the simple engine is paying off;
    - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
      base URL, cost figures are Claude Code's estimates at Anthropic prices, not the provider's bill;
    - any stashes created, by name;

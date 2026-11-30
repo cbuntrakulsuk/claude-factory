@@ -139,7 +139,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. Fix steps use the implementer's. |
+| `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. Fix steps use the implementer's. A role can instead be `{ "simple": "<engine>", "complex": "<engine>" }`: the orchestrator rates each ticket simple or complex before implementing (labels `factory:simple` / `factory:complex` force it; unsure means complex) and uses that level's engine. A simple ticket whose implement step fails twice, or whose review still fails after one fix round, is escalated to complex. |
 | `fallback` | `{}` | Engine → engine to switch to when it runs out of usage. |
 | `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |

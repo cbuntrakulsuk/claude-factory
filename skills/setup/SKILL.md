@@ -119,6 +119,8 @@ Create any missing labels the user agreed to, with
 | `factory:blocked` | `b60205` | Factory: stopped; see the comment |
 | `factory:test` | `c5def5` | Factory: always run the tester (auto mode) |
 | `factory:no-test` | `c5def5` | Factory: skip the tester, a person play-tests (auto mode) |
+| `factory:simple` | `bfdadc` | Factory: use the simple-level engines |
+| `factory:complex` | `bfdadc` | Factory: use the complex-level engines |
 
 ## 7. Engines
 
