@@ -148,6 +148,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `test_command` | `null` | The project's automated test command. When set, the runner runs it once before each test step (reusing the result at the same commit) and gives the tester the output, so the tester never runs the full suite itself. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
+| `mode` | `full` | Or `light`: no test step. Each ticket is implemented and reviewed (and fixed if the review finds problems), and you play-test every ticket's WHAT TO TEST list at the end of the run. `/factory:run ... light` or `full` overrides it for one run. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |

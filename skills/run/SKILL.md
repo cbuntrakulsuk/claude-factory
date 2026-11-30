@@ -17,7 +17,11 @@ Paths used below:
 
 Ticket numbers (`412-418`, `412 415 417`), parent tickets (`416`, which expand to their open sub-issues),
 `queue` (every open issue with the ready label), or `resume` (continue the last unfinished run), plus
-optional engine choices, in any order:
+optional `light` or `full` (overrides SETTINGS `mode` for this run) and engine choices, in any order.
+
+**Modes.** `full` (the default) reviews and tests each ticket. `light` skips the test step: each ticket
+is implemented and reviewed (and fixed if the review finds problems), and the user plays every ticket's
+WHAT TO TEST list once, at the end of the run. In `light` mode the `tester=` option is ignored.
 
 | Option | Picks the engine for |
 |---|---|
@@ -47,7 +51,7 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles (and in the fallback map entries those roles can reach) passes
+- Every engine named in SETTINGS roles (leave out the tester in light mode) (and in the fallback map entries those roles can reach) passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
 - Every command under **Preflight** in project.md succeeds.
 - `git status --short`. If anything is uncommitted, show the list and ask once whether to go on. Workers
@@ -65,7 +69,8 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
   blocking link) names. A ticket blocked by an issue that is open and not in this run is skipped: say so.
 
 Tell the user, in one line, the order and the engines, naming any expanded parent
-(e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`),
+(e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
+`... · light: no tester, you play-test at the end`),
 then start. Ask nothing else from here on: the run is unattended.
 
 ## Run state
@@ -150,6 +155,9 @@ Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST
 
 ### b. Check: review and test
 
+**Light mode:** run only the review step (label `factory:reviewing`, no `factory:testing`), and in c and
+d below treat the test step as not run: there is no test result, no test failures, and no re-test.
+
 Label `factory:reviewing` and `factory:testing` (remove `factory:implementing`). If SETTINGS
 `review_and_test` is `parallel`, start both steps in the same message and wait for both notifications;
 if `sequential`, run review first, and test only if the review passes. Never start a fix while either is
@@ -181,8 +189,10 @@ After the test step, check `git status --short` again and stash any new leftover
 ### c. Decide
 
 Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a failed step (rerun once).
+In light mode only the review's verdict counts, the fix task's "Test failures" is "none", and step 3
+below runs the fix review only.
 
-- **Both PASS**: go to d.
+- **Both PASS** (light: the review passes): go to d.
 - **Any FAIL**: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
   1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
   2. Role `fix`, `--resume <implement session>`, task:
@@ -215,6 +225,11 @@ Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a 
 
 Remove `ready_label` and every `factory:` label, then add `factory:needs-human` if the tester returned
 any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the state.
+
+In light mode nothing was play-tested, so the label is always `factory:needs-human` and the ticket's
+checks are its whole WHAT TO TEST list: the implementer's, plus each fix's WHAT TO TEST. Store them in
+`needs_human`, each kept as the implementer wrote it, tagged `[<who>]` from the step's own who-plays
+tag (e.g. `Solo:`), matched to **Who checks** in project.md.
 
 If SETTINGS `close_done` is true and the label is `factory:done`, close the issue:
 `gh issue close <n> --reason completed --comment "Done by the factory in <short commit> on branch <branch> (not pushed or merged yet)."`
@@ -251,6 +266,11 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - any stashes created, by name;
    - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as
      "do this -> you should see this", with the ticket number.
+   - In light mode, instead: a **Play-test** section, one block per finished ticket in run order (later
+     tickets build on earlier ones), each with its number, title, short commit and its numbered
+     WHAT TO TEST steps. Say they were reviewed but not play-tested, and that if a step fails the user
+     can tell you the ticket and what they saw: you then run a fix round for it (step 2c, with the
+     user's report as the "Test failures") and a fix review, and add the fix's steps to the list.
 
 Nothing is pushed and no pull request is opened; the user does that. Issues are closed only when
 `close_done` is true, and then only as described above.
