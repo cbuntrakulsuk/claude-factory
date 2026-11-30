@@ -79,7 +79,12 @@ is git-ignored.
 ```
 
 The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
-unattended. Watch a step live with `tail -f .factory/runs/<ticket>/<step>.jsonl`.
+unattended. To see what each worker is doing, set `watch` to `true` (or add `watch` to the run's
+arguments): every step then gets a live view of its thinking, messages, tool calls and results. In
+the Claude Code desktop app it opens as a tab of the Terminal panel beside the conversation (one per
+step; the previous ticket's tabs close when the next ticket starts); elsewhere the runner opens a
+terminal window (a tab of one "factory" window in Windows Terminal). You can also watch any step
+yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from the project.
 
 `/factory:config` shows or changes the saved settings:
 
@@ -152,6 +157,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
+| `watch` | `false` | Open a live view per step (a Terminal-panel tab in the Claude Code app, else a terminal window) that shows the worker: thinking, messages, tool calls and results. Needs node. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
 
 ### `.factory/project.md`

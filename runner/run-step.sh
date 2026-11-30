@@ -21,10 +21,12 @@
 #   --pretest <command>   test steps only: run the project's automated test command once, before the
 #                         tester starts, and give the tester its output instead of having it run the
 #                         suite itself. The result is reused by later test steps at the same commit.
+#   --watch               open a terminal window that shows the step live, as readable text
+#                         (its thinking, messages, tool calls and results); see watch-step.sh
 #
 # Writes, under .factory/runs/<ticket>/:
 #   <step>.prompt.md     the full prompt that was sent
-#   <step>.jsonl         the live event stream (tail -f it to watch the step)
+#   <step>.jsonl         the live event stream (watch it with watch-step.sh <ticket> <step>)
 #   <step>.stderr.txt    claude's stderr
 #   <step>.result.json   the final result event, verbatim (its "result" field is the step's answer)
 #   <step>.summary.json  the one-line summary this script prints last
@@ -34,7 +36,7 @@
 # Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup.
 #
 # Environment: FACTORY_USER_DIR (default ~/.claude/factory) holds your own engines/ and config.json.
-# FACTORY_CLAUDE_BIN overrides the claude command (used by the tests).
+# FACTORY_CLAUDE_BIN overrides the claude command (used by the tests). FACTORY_WATCH=1 acts like --watch.
 
 set -uo pipefail
 
@@ -47,7 +49,7 @@ plugin_root=$(cd "$script_dir/.." && pwd)
 user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
 claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
 
-ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" check=false
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" check=false watch=false
 allow=()
 
 while [ "$#" -gt 0 ]; do
@@ -64,6 +66,7 @@ while [ "$#" -gt 0 ]; do
     --max-budget) need_arg "$@"; budget=$2; shift 2 ;;
     --pretest)    need_arg "$@"; pretest=$2; shift 2 ;;
     --check)      check=true; shift ;;
+    --watch)      watch=true; shift ;;
     -h|--help)    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *)            die "unknown option: $1 (see --help)" ;;
   esac
@@ -220,6 +223,12 @@ result_file="$run_dir/$step.result.json"
 summary_file="$run_dir/$step.summary.json"
 automated_file="$run_dir/$step.automated.txt"
 rm -f "$log" "$err" "$result_file" "$summary_file" "$automated_file"
+
+# A watch window follows the log from here; it waits for the log to appear and stops at the result.
+# It is started detached, so it can never hold up or fail the step.
+if $watch || [ "${FACTORY_WATCH:-0}" = 1 ]; then
+  bash "$script_dir/watch-step.sh" --window "$log" >/dev/null < /dev/null || true
+fi
 
 started=$SECONDS
 

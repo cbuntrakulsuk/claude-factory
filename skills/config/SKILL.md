@@ -28,7 +28,7 @@ Keep every other key, and the file's `_help`, as they are.
   back to one engine for both.
 - `fallback <from> <to>`: set one fallback-map entry; `fallback <from> none` removes it.
 - `<key> <value>` for the plain options: `max_fix_rounds` (number), `mode` (`auto`, `full` or `light`), `review_and_test` (`parallel` or
-  `sequential`), `on_blocked` (`revert` or `keep`), `close_done` (`true` or `false`), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),
+  `sequential`), `on_blocked` (`revert` or `keep`), `close_done` (`true` or `false`), `watch` (`true` or `false`), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),
   `rate_limit_retries`, `rate_limit_wait_seconds` (numbers).
 - `max_turns.<role> <n>` and `timeout_minutes.<role> <n>`, with role `implement`, `fix`, `review`, `test`.
 - `allow.<role> add <rule>` / `allow.<role> remove <rule>`, role `implement`, `review` or `test`, e.g.

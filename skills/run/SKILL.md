@@ -10,6 +10,7 @@ runner script, read its short results, keep the ticket's labels and the run stat
 Paths used below:
 
 - `RUNNER` = `${CLAUDE_PLUGIN_ROOT}/runner/run-step.sh` (always run it with `bash "<RUNNER>" ...`)
+- `WATCHER` = `${CLAUDE_PLUGIN_ROOT}/runner/watch-step.js`
 - `DEFAULTS` = `${CLAUDE_PLUGIN_ROOT}/defaults.json`
 - `RUNS` = `.factory/runs/` in the repository root (git-ignored)
 
@@ -17,8 +18,8 @@ Paths used below:
 
 Ticket numbers (`412-418`, `412 415 417`), parent tickets (`416`, which expand to their open sub-issues),
 `queue` (every open issue with the ready label), or `resume` (continue the last unfinished run), plus
-optional `auto`, `light` or `full` (overrides SETTINGS `mode` for this run) and engine choices, in any
-order.
+optional `auto`, `light` or `full` (overrides SETTINGS `mode` for this run), `watch` (open a live watch
+window per step, as if SETTINGS `watch` were true) and engine choices, in any order.
 
 **Modes.** Every ticket is implemented and reviewed (and fixed if the review finds problems). The mode
 decides which tickets also get the test step:
@@ -123,19 +124,42 @@ Write the step's task to `RUNS/<n>/<step>.task.md`, then start it in the backgro
 bash "<RUNNER>" --ticket <n> --step <step> --role <role> --engine <engine> --task .factory/runs/<n>/<step>.task.md \
   --max-turns <SETTINGS.max_turns[role]> --timeout <SETTINGS.timeout_minutes[role]>m \
   [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>] \
-  [--pretest '<SETTINGS.test_command>']
+  [--pretest '<SETTINGS.test_command>'] [--watch]
 ```
 
 `<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Pass `--pretest`
 on test steps only, and only when SETTINGS `test_command` is set: the runner then runs the automated
 suite once before the tester starts (reusing the result for a later test step at the same commit) and
-hands the tester its output, so the tester never runs the full suite itself. Step names
-number each repeat: `implement`, `review-1`, `test-1`, `fix-1`, `review-2`, `test-2`, ...
+hands the tester its output, so the tester never runs the full suite itself. See "Watching a step"
+for SETTINGS `watch`. Step names number each repeat: `implement`, `review-1`, `test-1`, `fix-1`, `review-2`, `test-2`, ...
 
 The runner adds the role's instructions and project.md to the prompt itself; the task file holds only
 this step's specifics. When it finishes, its last stdout line is the summary JSON
 (`ok`, `status`, `session_id`, `cost_usd`, `duration_ms`, `num_turns`, `result_file`, ...). The step's answer
 is the `result` field of the JSON in `result_file`; read it from there.
+
+### Watching a step
+
+Only when SETTINGS `watch` is true (or the run's options include `watch`). Each step then gets a live
+view for the user, showing its thinking, messages, tool calls and results as readable text. The view
+is for the user only: never read it, wait on it, or let it change how the run goes.
+
+- **In Claude Code's Terminal panel** (you have a tool that runs a command in a new Terminal-panel tab,
+  such as `run_in_terminal`): just before starting each step, open a tab titled `#<n> <step>` in the
+  repository root (pass its full path as the tab's directory) running, as one literal line:
+  ```
+  node "<WATCHER>" --fresh ".factory/runs/<n>/<step>.jsonl"
+  ```
+  with `<WATCHER>` written out as a full path. Send the tab call in the same message as the step's
+  runner call (and, for parallel review and test, both tabs with both steps), so watching costs no
+  extra turn; `--fresh` makes the watcher ignore an earlier attempt's log of the same name, whichever
+  starts first. Don't pass `--watch` to the runner. Keep each tab's id; when the next ticket starts,
+  close the previous ticket's tabs (stop the tab with close) in that same message, so the panel holds
+  only the current ticket. Leave the last
+  ticket's tabs open at the end of the run. If opening a tab fails or is refused, say so in one line,
+  and use the next way for the rest of the run.
+- **Otherwise**, pass `--watch` to the runner on every step: it opens a terminal window itself (a tab
+  of one "factory" window in Windows Terminal, mintty, Terminal.app or a Linux terminal).
 
 ### Handling a step's status
 
