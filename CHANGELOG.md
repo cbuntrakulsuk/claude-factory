@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.4
+
+Watch workers live.
+
+- New `watch` setting (and run option, and runner `--watch` / `FACTORY_WATCH=1`):
+  each step gets a live view of its event stream as readable text (a tab of the Terminal panel when
+  the orchestrator runs in the Claude Code app, else a terminal window opened by the runner), showing the
+  agent's thinking, messages, tool calls, short tool results, refusals and the final verdict. New
+  `runner/watch-step.sh` (also usable by hand: `watch-step.sh <ticket> <step>`) and `watch-step.js`
+  (`--fresh` ignores an earlier attempt's log, for a watcher started before its step). Tool calls
+  are coloured by kind (reading, editing, running, agents) and the verdict is highlighted.
+
 ## 0.1.3
 
 Faster test steps. Profiling real runs showed testers ran the full suite 2 to 4 times per step
@@ -14,12 +26,6 @@ reviewing code, and re-checked everything after a fix.
 - A re-test after a fix checks only what failed plus what the fix changed; earlier PASSED and NEEDS
   HUMAN lines are carried over.
 - Default test turn limit lowered from 150 to 80.
-- Watch workers live. New `watch` setting (and run option, and runner `--watch` / `FACTORY_WATCH=1`):
-  each step gets a live view of its event stream as readable text (a tab of the Terminal panel when
-  the orchestrator runs in the Claude Code app, else a terminal window opened by the runner), showing the
-  agent's thinking, messages, tool calls, short tool results, refusals and the final verdict. New
-  `runner/watch-step.sh` (also usable by hand: `watch-step.sh <ticket> <step>`) and `watch-step.js`
-  (`--fresh` ignores an earlier attempt's log, for a watcher started before its step).
 - Engines per ticket level: a role can be `{ "simple": "<engine>", "complex": "<engine>" }`. The
   orchestrator rates each ticket before implementing (rules, networking, shaders, shared code or several
   systems are complex; contained tuning, data and asset work is simple; unsure is complex; labels
