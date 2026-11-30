@@ -223,6 +223,22 @@ rm -f "$log" "$err" "$result_file" "$summary_file" "$automated_file"
 
 started=$SECONDS
 
+kill_tree() {
+  # The step and the pretest each run in their own process group (set -m), so one signal reaches
+  # everything they started. Native Windows children (claude.exe and what it spawns under Git Bash)
+  # are outside POSIX process groups and are stopped through taskkill on the Windows process tree.
+  local pid=$1 winpid=""
+  [ -r "/proc/$pid/winpid" ] && winpid=$(cat "/proc/$pid/winpid" 2>/dev/null)
+  if [ -n "$winpid" ] && command -v taskkill >/dev/null 2>&1; then
+    taskkill //F //T //PID "$winpid" >/dev/null 2>&1
+  fi
+  kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
+  sleep 2
+  kill -KILL -- "-$pid" >/dev/null 2>&1
+  kill -KILL "$pid" >/dev/null 2>&1
+  return 0
+}
+
 # ---------------------------------------------------------------------------------------------
 # Pretest (test steps). The suite runs here, once, so the tester never reruns it just to read the
 # output a different way. The result is kept per commit: a rerun or a later test step at the same
@@ -237,13 +253,24 @@ if [ -n "$pretest" ]; then
     automated_reused=true
   else
     body="$run_dir/$step.automated.tmp"
-    # GNU timeout only: on Windows a bare `timeout` can be timeout.exe, which only sleeps.
-    if timeout --version >/dev/null 2>&1; then
-      timeout --kill-after=10 "$timeout_s" bash -c "$pretest" > "$body" 2>&1 < /dev/null
-    else
-      bash -c "$pretest" > "$body" 2>&1 < /dev/null
-    fi
+    # Watched like the step itself, not with `timeout`: macOS has none, and on Windows it can be
+    # timeout.exe, which only sleeps.
+    set -m
+    bash -c "$pretest" > "$body" 2>&1 < /dev/null &
+    pretest_pid=$!
+    set +m
+    pretest_timed_out=false
+    while kill -0 "$pretest_pid" 2>/dev/null; do
+      if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
+        pretest_timed_out=true
+        kill_tree "$pretest_pid"
+        break
+      fi
+      sleep 1
+    done
+    wait "$pretest_pid" 2>/dev/null
     code=$?
+    $pretest_timed_out && code=124
     { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
     rm -f "$body"
     if [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then cp "$automated_file" "$cache_file"; fi
@@ -265,7 +292,7 @@ fi
     $automated_reused && reused_note=", reused from an earlier test step at the same commit"
     printf '\n\n# Automated tests (already run)\n\n'
     printf 'The runner already ran the automated tests for you, at commit %s:\n\n    %s\n\n' "${head_sha:-unknown}" "$pretest"
-    printf 'Exit code %s. The full output is in `%s` (its first line is the exit code)%s.\n' \
+    printf "Exit code %s. The full output is in \`%s\` (its first line is the exit code)%s.\n" \
       "$automated_exit" "$run_dir_rel/$step.automated.txt" "$reused_note"
     printf 'Read that file for the automated-tests step. Do not run the full suite again: rerun a single\n'
     printf 'test (with the filter option from Testing) only if you need more detail on a failure.\n'
@@ -297,23 +324,7 @@ launch() {
   exec "$claude_bin" "${args[@]}" < "$prompt_file" > "$log" 2> "$err"
 }
 
-kill_tree() {
-  # The step runs in its own process group (set -m below), so one signal reaches claude and every
-  # command it started. Native Windows children (claude.exe and what it spawns under Git Bash) are
-  # outside POSIX process groups and are stopped through taskkill on the Windows process tree.
-  local pid=$1 winpid=""
-  [ -r "/proc/$pid/winpid" ] && winpid=$(cat "/proc/$pid/winpid" 2>/dev/null)
-  if [ -n "$winpid" ] && command -v taskkill >/dev/null 2>&1; then
-    taskkill //F //T //PID "$winpid" >/dev/null 2>&1
-  fi
-  kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
-  sleep 2
-  kill -KILL -- "-$pid" >/dev/null 2>&1
-  kill -KILL "$pid" >/dev/null 2>&1
-  return 0
-}
-
-set -m           # give the step its own process group, so a timeout can stop all of it
+set -m          # give the step its own process group, so a timeout can stop all of it
 launch &
 pid=$!
 set +m
