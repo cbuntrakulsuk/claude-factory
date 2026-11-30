@@ -158,6 +158,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
 | `watch` | `false` | Open a live view per step (a Terminal-panel tab in the Claude Code app, else a terminal window) that shows the worker: thinking, messages, tool calls and results. Needs node. |
+| `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
 
 ### `.factory/project.md`

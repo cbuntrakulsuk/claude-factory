@@ -32,6 +32,7 @@
   "on_blocked": "revert",
   "close_done": false,
   "watch": false,
+  "usage_report": true,
   "rate_limit_retries": 2,
   "rate_limit_wait_seconds": 60
 }

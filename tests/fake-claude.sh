@@ -12,6 +12,13 @@ cat > "$out/stdin.txt"
 result() { printf '{"type":"result",%s}\n' "$1"; }
 
 echo '{"type":"system","subtype":"init","session_id":"sess-init"}'
+# FAKE_RATE: plan usage events to emit, space-separated <5h util>:<5h reset>:<7d util>:<7d reset>.
+read -ra rates <<< "${FAKE_RATE-}"
+for r in ${rates[@]+"${rates[@]}"}; do
+  IFS=: read -r u5 r5 u7 r7 <<< "$r"
+  printf '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":%s,"resetsAt":%s,"status":"allowed"},"seven_day":{"utilization":%s,"resetsAt":%s,"status":"allowed"}}}}
+' "$u5" "$r5" "$u7" "$r7"
+done
 case "${FAKE_MODE:-success}" in
   success)
     result '"subtype":"success","is_error":false,"duration_ms":1234,"num_turns":7,"result":"VERDICT: PASS\nsaid \"session_id\":\"bogus\" here","session_id":"sess-ok","total_cost_usd":0.125' ;;

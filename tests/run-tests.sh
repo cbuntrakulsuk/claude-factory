@@ -186,6 +186,34 @@ expect "compatible engine with key ok"   has "$out" '"usable":true,"kind":"compa
 run --check --engine nope
 expect "unknown engine exits 2"          is "$rc" 2
 
+echo "Plan usage"
+usage="$here/../runner/plan-usage.sh"
+ulog="$repo/.factory/runs/usage.log"
+rm -f "$ulog"
+uplan() { out=$(cd "$repo" && FAKE_MODE=success bash "$usage" "$@" 2>"$tmp/stderr.txt"); rc=$?; }
+FAKE_RATE="0.40:1000:0.20:9000 0.45:1000:0.21:9000" step --step implement --role implement --engine sonnet
+expect "step records its usage samples"  is "$(wc -l < "$ulog" | tr -d ' ')" 2
+step --step review-1 --role review --engine sonnet
+expect "a step without samples adds none" is "$(wc -l < "$ulog" | tr -d ' ')" 2
+FAKE_RATE="0.50:1000:0.22:9000" uplan snapshot
+expect "snapshot ok"                     has "$out" '"ok":true'
+expect "snapshot reads both windows"     has "$out" '"five_hour_pct":50,"five_hour_resets_at":1000,"seven_day_pct":22'
+expect "snapshot asks haiku, one turn"   file_has "$tmp/out/args.txt" 'haiku'
+FAKE_RATE="0.03:2000:0.23:9000" step --step test-1 --role test --engine sonnet
+uplan report --since 0
+expect "report ok"                       has "$out" '"ok":true'
+expect "counts across a 5-hour reset"    has "$out" '"five_hour":{"start_pct":40,"end_pct":3,"used_pct":13,"resets":1'
+expect "weekly usage"                    has "$out" '"seven_day":{"start_pct":20,"end_pct":23,"used_pct":3,"resets":0'
+expect "report has a text line"          has "$out" '5-hour: 40% -> 3%, used 13 points (the window reset once'
+uplan report --since 99999999999
+expect "nothing since then exits 1"      is "$rc" 1
+out=$(cd "$repo" && CLAUDECODE=1 FAKE_MODE=success bash "$usage" snapshot 2>"$tmp/stderr.txt"); rc=$?
+expect "no usage reported exits 1"       is "$rc" 1
+expect "says why"                        has "$out" '"ok":false'
+expect "snapshot clears session vars"    file_hasnt "$tmp/out/env.txt" 'CLAUDECODE='
+uplan report
+expect "report without --since exits 2"  is "$rc" 2
+
 echo "Bad arguments"
 run --ticket 12 --step implement --role implement --engine sonnet
 expect "missing --task exits 2"          is "$rc" 2

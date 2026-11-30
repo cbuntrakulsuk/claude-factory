@@ -11,6 +11,7 @@ Paths used below:
 
 - `RUNNER` = `${CLAUDE_PLUGIN_ROOT}/runner/run-step.sh` (always run it with `bash "<RUNNER>" ...`)
 - `WATCHER` = `${CLAUDE_PLUGIN_ROOT}/runner/watch-step.js`
+- `USAGE` = `${CLAUDE_PLUGIN_ROOT}/runner/plan-usage.sh` (run it with `bash "<USAGE>" ...`)
 - `DEFAULTS` = `${CLAUDE_PLUGIN_ROOT}/defaults.json`
 - `RUNS` = `.factory/runs/` in the repository root (git-ignored)
 
@@ -86,6 +87,12 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - **Order.** Lowest number first, but move a ticket after any ticket its **Blocked by** section (or native
   blocking link) names. A ticket blocked by an issue that is open and not in this run is skipped: say so.
 
+**Plan usage.** Unless SETTINGS `usage_report` is false, run `bash "<USAGE>" snapshot` (one tiny call on the
+user's Claude plan). If it prints `"ok":true`, record its `at` as `usage_since` in the state (a resumed
+run takes a new snapshot and a new `usage_since`: the report then covers this part of the run) and add
+`· plan 5-hour <five_hour_pct>%, weekly <seven_day_pct>%` to the line below. If it fails, say once
+that plan usage isn't available (an API-only sign-in has none) and leave it out of the final report.
+
 Tell the user, in one line, the order and the engines, naming any expanded parent
 (e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
 `... · auto: tester only for rules/logic tickets`, and with levels
@@ -97,7 +104,7 @@ then start. Ask nothing else from here on: the run is unattended.
 Keep `RUNS/state.json` current, writing it after every step, so a crashed or interrupted run can resume:
 
 ```json
-{ "branch": "...", "started": "<ISO time>", "engines": { "implementer": "...", "reviewer": "...", "tester": "..." },
+{ "branch": "...", "started": "<ISO time>", "usage_since": <epoch seconds>, "engines": { "implementer": "...", "reviewer": "...", "tester": "..." },
   "tickets": [ { "n": 412, "title": "...", "status": "pending|implementing|checking|fixing|done|blocked|skipped",
                  "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
                  "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0,
@@ -167,7 +174,8 @@ is for the user only: never read it, wait on it, or let it change how the run go
 - `out_of_usage`: that engine is out of credit. Switch every role on it to its fallback (the run's
   `fallback=` option, else the SETTINGS fallback map) for the rest of the run, tell the user in one line,
   and rerun the step on the fallback. No fallback, or the fallback is out too: stop the run, write the
-  state, send a push notification if a push tool is available, and report what finished. Never fall back
+  state, send a push notification if a push tool is available, and report what finished, with the
+  plan usage line from "End of run". Never fall back
   to `opus` unless the user named it.
 - `rate_limited`: wait `rate_limit_wait_seconds` (a background `sleep`, then continue on its notification)
   and rerun, up to `rate_limit_retries` times; after that treat it as `out_of_usage`.
@@ -350,11 +358,16 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    (`gh api repos/{owner}/{repo}/issues/<parent>/sub_issues --jq '[.[] | select(.state=="open")] | length'`).
    If none are open, close the parent with `--reason completed` and a comment listing the sub-issues this
    run finished. Otherwise leave it open.
-3. Send a push notification that the run finished, if a push tool is available.
-4. Final message, short:
+3. **Plan usage.** If `usage_since` is set, run `bash "<USAGE>" snapshot` again, then
+   `bash "<USAGE>" report --since <usage_since>`. Keep its `text` for the final message.
+4. Send a push notification that the run finished, if a push tool is available.
+5. Final message, short:
    - one line per ticket: number, title, done / blocked (why) / skipped (why), short commit, and closed if so;
    - for each expanded parent: whether all its sub-issues are now done, and whether the parent was closed;
    - which engines actually ran, and any fallback switch;
+   - **Plan usage**: the report's `text`, e.g. `5-hour: 62% -> 81%, used 19 points, next reset Sun 23:40;
+     Weekly: 22% -> 25%, used 3 points, next reset Sat 14:00`. It counts everything on the user's plan
+     during the run (this session and any other), not only the workers;
    - with levels: each ticket's level (and escalations, with why), and time and cost split by level, so
      the user can see whether the simple engine is paying off;
    - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
