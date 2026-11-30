@@ -14,10 +14,13 @@
 # Options:
 #   --resume <id>         continue an earlier session (fix steps); the role prompt is not re-sent
 #   --allow <rule>        extra allowed permission rule, repeatable, e.g. 'Bash(npm test:*)'
-#   --max-turns <n>       turn limit (default per role: implement 200, fix 120, review 60, test 150)
+#   --max-turns <n>       turn limit (default per role: implement 200, fix 120, review 60, test 80)
 #   --timeout <t>         wall-clock limit: 45 or 45m (minutes), 90s (seconds); the step is killed
 #                         when it runs out (default per role: implement 60m, fix 40m, review 20m, test 45m)
 #   --max-budget <usd>    spend limit passed to claude --max-budget-usd (API billing only)
+#   --pretest <command>   test steps only: run the project's automated test command once, before the
+#                         tester starts, and give the tester its output instead of having it run the
+#                         suite itself. The result is reused by later test steps at the same commit.
 #
 # Writes, under .factory/runs/<ticket>/:
 #   <step>.prompt.md     the full prompt that was sent
@@ -25,6 +28,8 @@
 #   <step>.stderr.txt    claude's stderr
 #   <step>.result.json   the final result event, verbatim (its "result" field is the step's answer)
 #   <step>.summary.json  the one-line summary this script prints last
+#   <step>.automated.txt with --pretest: the test command's output (first line: its exit code)
+#   automated-<sha>.txt  with --pretest: the same, kept per commit so a later test step can reuse it
 #
 # Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup.
 #
@@ -42,7 +47,7 @@ plugin_root=$(cd "$script_dir/.." && pwd)
 user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
 claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
 
-ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" check=false
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" check=false
 allow=()
 
 while [ "$#" -gt 0 ]; do
@@ -57,6 +62,7 @@ while [ "$#" -gt 0 ]; do
     --max-turns)  need_arg "$@"; max_turns=$2; shift 2 ;;
     --timeout)    need_arg "$@"; timeout=$2; shift 2 ;;
     --max-budget) need_arg "$@"; budget=$2; shift 2 ;;
+    --pretest)    need_arg "$@"; pretest=$2; shift 2 ;;
     --check)      check=true; shift ;;
     -h|--help)    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *)            die "unknown option: $1 (see --help)" ;;
@@ -150,7 +156,7 @@ case "$role" in
   implement) role_prompt=implementer; d_turns=200; d_timeout=60m ;;
   fix)       role_prompt=implementer; d_turns=120; d_timeout=40m ;;
   review)    role_prompt=reviewer;    d_turns=60;  d_timeout=20m ;;
-  test)      role_prompt=tester;      d_turns=150; d_timeout=45m ;;
+  test)      role_prompt=tester;      d_turns=80;  d_timeout=45m ;;
   *)         die "--role must be implement, fix, review or test" ;;
 esac
 [ -n "$task" ] && [ -f "$task" ] || die "--task must name an existing file"
@@ -162,6 +168,7 @@ timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ "${BASH_REMATCH[2]}" = s ] || timeout_s=$(( timeout_s * 60 ))
 [ "$timeout_s" -gt 0 ] || die "--timeout must be more than zero"
 [ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
+[ -z "$pretest" ] || [ "$role" = test ] || die "--pretest is only for --role test"
 
 # ---------------------------------------------------------------------------------------------
 # Permissions. Deny rules win over allow rules, so --allow can't reopen anything denied here.
@@ -211,7 +218,65 @@ log="$run_dir/$step.jsonl"
 err="$run_dir/$step.stderr.txt"
 result_file="$run_dir/$step.result.json"
 summary_file="$run_dir/$step.summary.json"
-rm -f "$log" "$err" "$result_file" "$summary_file"
+automated_file="$run_dir/$step.automated.txt"
+rm -f "$log" "$err" "$result_file" "$summary_file" "$automated_file"
+
+started=$SECONDS
+
+kill_tree() {
+  # The step and the pretest each run in their own process group (set -m), so one signal reaches
+  # everything they started. Native Windows children (claude.exe and what it spawns under Git Bash)
+  # are outside POSIX process groups and are stopped through taskkill on the Windows process tree.
+  local pid=$1 winpid=""
+  [ -r "/proc/$pid/winpid" ] && winpid=$(cat "/proc/$pid/winpid" 2>/dev/null)
+  if [ -n "$winpid" ] && command -v taskkill >/dev/null 2>&1; then
+    taskkill //F //T //PID "$winpid" >/dev/null 2>&1
+  fi
+  kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
+  sleep 2
+  kill -KILL -- "-$pid" >/dev/null 2>&1
+  kill -KILL "$pid" >/dev/null 2>&1
+  return 0
+}
+
+# ---------------------------------------------------------------------------------------------
+# Pretest (test steps). The suite runs here, once, so the tester never reruns it just to read the
+# output a different way. The result is kept per commit: a rerun or a later test step at the same
+# HEAD reuses it. A run that timed out is not kept.
+# ---------------------------------------------------------------------------------------------
+automated_exit="" automated_reused=false head_sha=""
+if [ -n "$pretest" ]; then
+  head_sha=$(git rev-parse HEAD 2>/dev/null) || head_sha=""
+  cache_file="$run_dir/automated-${head_sha:-nohead}.txt"
+  if [ -n "$head_sha" ] && [ -f "$cache_file" ]; then
+    cp "$cache_file" "$automated_file"
+    automated_reused=true
+  else
+    body="$run_dir/$step.automated.tmp"
+    # Watched like the step itself, not with `timeout`: macOS has none, and on Windows it can be
+    # timeout.exe, which only sleeps.
+    set -m
+    bash -c "$pretest" > "$body" 2>&1 < /dev/null &
+    pretest_pid=$!
+    set +m
+    pretest_timed_out=false
+    while kill -0 "$pretest_pid" 2>/dev/null; do
+      if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
+        pretest_timed_out=true
+        kill_tree "$pretest_pid"
+        break
+      fi
+      sleep 1
+    done
+    wait "$pretest_pid" 2>/dev/null
+    code=$?
+    $pretest_timed_out && code=124
+    { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
+    rm -f "$body"
+    if [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then cp "$automated_file" "$cache_file"; fi
+  fi
+  automated_exit=$(head -n 1 "$automated_file" | sed 's/^exit code: //')
+fi
 
 {
   if [ -z "$resume" ]; then
@@ -222,6 +287,16 @@ rm -f "$log" "$err" "$result_file" "$summary_file"
     printf '\n\n# Your task\n\n'
   fi
   cat "$task"
+  if [ -n "$pretest" ]; then
+    reused_note=""
+    $automated_reused && reused_note=", reused from an earlier test step at the same commit"
+    printf '\n\n# Automated tests (already run)\n\n'
+    printf 'The runner already ran the automated tests for you, at commit %s:\n\n    %s\n\n' "${head_sha:-unknown}" "$pretest"
+    printf "Exit code %s. The full output is in \`%s\` (its first line is the exit code)%s.\n" \
+      "$automated_exit" "$run_dir_rel/$step.automated.txt" "$reused_note"
+    printf 'Read that file for the automated-tests step. Do not run the full suite again: rerun a single\n'
+    printf 'test (with the filter option from Testing) only if you need more detail on a failure.\n'
+  fi
 } > "$prompt_file" || die "cannot write $prompt_file"
 
 args=(-p --output-format stream-json --verbose
@@ -249,24 +324,7 @@ launch() {
   exec "$claude_bin" "${args[@]}" < "$prompt_file" > "$log" 2> "$err"
 }
 
-kill_tree() {
-  # The step runs in its own process group (set -m below), so one signal reaches claude and every
-  # command it started. Native Windows children (claude.exe and what it spawns under Git Bash) are
-  # outside POSIX process groups and are stopped through taskkill on the Windows process tree.
-  local pid=$1 winpid=""
-  [ -r "/proc/$pid/winpid" ] && winpid=$(cat "/proc/$pid/winpid" 2>/dev/null)
-  if [ -n "$winpid" ] && command -v taskkill >/dev/null 2>&1; then
-    taskkill //F //T //PID "$winpid" >/dev/null 2>&1
-  fi
-  kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
-  sleep 2
-  kill -KILL -- "-$pid" >/dev/null 2>&1
-  kill -KILL "$pid" >/dev/null 2>&1
-  return 0
-}
-
-started=$SECONDS
-set -m            # give the step its own process group, so a timeout can stop all of it
+set -m          # give the step its own process group, so a timeout can stop all of it
 launch &
 pid=$!
 set +m
@@ -335,11 +393,11 @@ elif [ "$subtype" = error_max_turns ]; then status=max_turns
 else status=error
 fi
 
-summary=$(printf '{"ok":%s,"status":"%s","ticket":%s,"step":"%s","role":"%s","engine":"%s","session_id":%s,"cost_usd":%s,"duration_ms":%s,"elapsed_s":%s,"num_turns":%s,"subtype":%s,"api_error_status":%s,"exit_code":%s,"result_file":%s,"log":%s}' \
+summary=$(printf '{"ok":%s,"status":"%s","ticket":%s,"step":"%s","role":"%s","engine":"%s","session_id":%s,"cost_usd":%s,"duration_ms":%s,"elapsed_s":%s,"num_turns":%s,"subtype":%s,"api_error_status":%s,"exit_code":%s,"result_file":%s,"log":%s,"automated_exit_code":%s}' \
   "$ok" "$status" "$ticket" "$step" "$role" "$engine" "$(jopt "$session_id")" "$(jnum "$cost")" \
   "$(jnum "$duration_ms")" "$elapsed" "$(jnum "$num_turns")" "$(jopt "$subtype")" "$(jnum "$api_status")" \
   "$exit_code" "$([ -n "$result_line" ] && jstr "$run_dir_rel/$step.result.json" || printf 'null')" \
-  "$(jstr "$run_dir_rel/$step.jsonl")")
+  "$(jstr "$run_dir_rel/$step.jsonl")" "$(jnum "$automated_exit")")
 printf '%s\n' "$summary" > "$summary_file"
 printf '%s\n' "$summary"
 $ok && exit 0 || exit 1

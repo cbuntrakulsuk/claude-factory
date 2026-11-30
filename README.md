@@ -139,14 +139,16 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. Fix steps use the implementer's. |
+| `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. Fix steps use the implementer's. A role can instead be `{ "simple": "<engine>", "complex": "<engine>" }`: the orchestrator rates each ticket simple or complex before implementing (labels `factory:simple` / `factory:complex` force it; unsure means complex) and uses that level's engine. A simple ticket whose implement step fails twice, or whose review still fails after one fix round, is escalated to complex. |
 | `fallback` | `{}` | Engine → engine to switch to when it runs out of usage. |
 | `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
-| `max_turns.<role>` | 200 / 120 / 60 / 150 | Turn limit for implement / fix / review / test. |
+| `max_turns.<role>` | 200 / 120 / 60 / 80 | Turn limit for implement / fix / review / test. |
 | `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
+| `test_command` | `null` | The project's automated test command. When set, the runner runs it once before each test step (reusing the result at the same commit) and gives the tester the output, so the tester never runs the full suite itself. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
+| `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |

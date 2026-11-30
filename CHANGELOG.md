@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.3
+
+Faster test steps. Profiling real runs showed testers ran the full suite 2 to 4 times per step
+(each time to read the output a different way, after a refused attempt to save it), spent many turns
+reviewing code, and re-checked everything after a fix.
+
+- New `test_command` setting and runner option `--pretest`. The runner runs the suite once before the
+  tester starts, saves the output to `<step>.automated.txt`, keeps it per commit for reuse, and tells
+  the tester not to run the full suite. The summary gains `automated_exit_code`.
+- The tester no longer reviews the code (the reviewer does), and is told which command shapes get
+  refused, so it stops losing turns to permission denials.
+- A re-test after a fix checks only what failed plus what the fix changed; earlier PASSED and NEEDS
+  HUMAN lines are carried over.
+- Default test turn limit lowered from 150 to 80.
+- Engines per ticket level: a role can be `{ "simple": "<engine>", "complex": "<engine>" }`. The
+  orchestrator rates each ticket before implementing (rules, networking, shaders, shared code or several
+  systems are complex; contained tuning, data and asset work is simple; unsure is complex; labels
+  `factory:simple` / `factory:complex` force it). A simple ticket that fails implementing twice, or still
+  fails review after one fix round, is escalated to complex. The final report splits time and cost by level.
+- New `mode` setting for which tickets get the test step. `auto` (the new default) decides per ticket
+  after implementing: tickets whose WHAT TO TEST steps check values, rules or state are tested, and
+  tickets about looks, feel and sound (which a tester hands back to a person anyway) aren't. Issue
+  labels `factory:test` / `factory:no-test` force it. `full` tests every ticket (the old behaviour),
+  `light` none. Untested tickets are still reviewed and fixed, end `factory:needs-human`, and the run
+  ends with one play-test list of their WHAT TO TEST steps; a failure the user reports gets a fix round.
+
 ## 0.1.2
 
 - New `close_done` option (default `false`). When on, a ticket that ends `factory:done` is closed with a

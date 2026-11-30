@@ -17,7 +17,20 @@ Paths used below:
 
 Ticket numbers (`412-418`, `412 415 417`), parent tickets (`416`, which expand to their open sub-issues),
 `queue` (every open issue with the ready label), or `resume` (continue the last unfinished run), plus
-optional engine choices, in any order:
+optional `auto`, `light` or `full` (overrides SETTINGS `mode` for this run) and engine choices, in any
+order.
+
+**Modes.** Every ticket is implemented and reviewed (and fixed if the review finds problems). The mode
+decides which tickets also get the test step:
+
+- `full`: every ticket is tested.
+- `light`: no ticket is tested. The `tester=` option is ignored.
+- `auto` (the default): decided per ticket, after the implement step, from its WHAT TO TEST list (see
+  "Test or not" under 2a). Tickets about values, rules and state are tested; tickets about looks, feel
+  and sound, which a tester would hand back to a person anyway, are not.
+
+A ticket that isn't tested is **untested**: the user plays its whole WHAT TO TEST list once, at the end of
+the run.
 
 | Option | Picks the engine for |
 |---|---|
@@ -28,7 +41,13 @@ optional engine choices, in any order:
 | `fallback=<engine>` | replaces any role whose engine runs out of usage (instead of the fallback map) |
 
 These apply to this run only; `/factory:config` changes the saved defaults. The user can also say
-mid-run "switch the tester to sonnet"; apply it from the next step on.
+mid-run "switch the tester to sonnet"; apply it from the next step on. An option given as a plain
+engine sets that role for both levels (below).
+
+**Levels.** A role in SETTINGS `roles` is either one engine (`"sonnet"`) or one engine per level of
+ticket: `{ "simple": "opencode", "complex": "sonnet" }`. Each ticket gets a level before it is
+implemented (see "Level" under 2), and each step uses its role's engine for that level. A role given as
+one engine uses it for both levels. When no role has levels, skip the level step entirely.
 
 With no ticket numbers, no `queue` and no `resume`, don't start a run: show the effective settings
 (as `/factory:config` would) and stop.
@@ -36,7 +55,8 @@ With no ticket numbers, no `queue` and no `resume`, don't start a run: show the 
 ## 0. Load settings
 
 Read `DEFAULTS`, then `~/.claude/factory/config.json` if it exists, then `.factory/config.json`. Later files
-win; objects (`roles`, `fallback`, `allow`, `max_turns`, `timeout_minutes`) merge key by key. Then apply
+win; objects (`roles`, `fallback`, `allow`, `max_turns`, `timeout_minutes`) merge key by key (a role's
+value is replaced whole, whether it is one engine or a levels object). Then apply
 the options above. Read `.factory/project.md`. Call the result SETTINGS.
 
 If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the user to run
@@ -47,7 +67,8 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles (and in the fallback map entries those roles can reach) passes
+- Every engine named in SETTINGS roles, at both levels (leave out the tester in light mode; check it in
+  auto mode), and in the fallback map entries those engines can reach, passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
 - Every command under **Preflight** in project.md succeeds.
 - `git status --short`. If anything is uncommitted, show the list and ask once whether to go on. Workers
@@ -65,7 +86,9 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
   blocking link) names. A ticket blocked by an issue that is open and not in this run is skipped: say so.
 
 Tell the user, in one line, the order and the engines, naming any expanded parent
-(e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`),
+(e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
+`... · auto: tester only for rules/logic tickets`, and with levels
+`implementer opencode/sonnet (simple/complex)`),
 then start. Ask nothing else from here on: the run is unattended.
 
 ## Run state
@@ -76,8 +99,13 @@ Keep `RUNS/state.json` current, writing it after every step, so a crashed or int
 { "branch": "...", "started": "<ISO time>", "engines": { "implementer": "...", "reviewer": "...", "tester": "..." },
   "tickets": [ { "n": 412, "title": "...", "status": "pending|implementing|checking|fixing|done|blocked|skipped",
                  "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
-                 "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0 } ] }
+                 "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0,
+                 "level": "simple|complex", "level_reason": "...", "escalated": false,
+                 "tested": true, "test_reason": "..." } ] }
 ```
+
+`level` is the ticket's current level (it becomes `complex` when escalated); steps run after a resume
+use the engines for the recorded level.
 
 On resume, skip finished tickets. A ticket left `implementing` restarts its implement step with
 `--resume <implement_session>` if one was recorded (task: "You were interrupted. Finish the ticket and end
@@ -94,10 +122,14 @@ Write the step's task to `RUNS/<n>/<step>.task.md`, then start it in the backgro
 ```
 bash "<RUNNER>" --ticket <n> --step <step> --role <role> --engine <engine> --task .factory/runs/<n>/<step>.task.md \
   --max-turns <SETTINGS.max_turns[role]> --timeout <SETTINGS.timeout_minutes[role]>m \
-  [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>]
+  [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>] \
+  [--pretest '<SETTINGS.test_command>']
 ```
 
-`<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Step names
+`<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Pass `--pretest`
+on test steps only, and only when SETTINGS `test_command` is set: the runner then runs the automated
+suite once before the tester starts (reusing the result for a later test step at the same commit) and
+hands the tester its output, so the tester never runs the full suite itself. Step names
 number each repeat: `implement`, `review-1`, `test-1`, `fix-1`, `review-2`, `test-2`, ...
 
 The runner adds the role's instructions and project.md to the prompt itself; the task file holds only
@@ -116,9 +148,38 @@ is the `result` field of the JSON in `result_file`; read it from there.
 - `rate_limited`: wait `rate_limit_wait_seconds` (a background `sleep`, then continue on its notification)
   and rerun, up to `rate_limit_retries` times; after that treat it as `out_of_usage`.
 - `timed_out`, `max_turns`, `no_result`, `error`: rerun the step once. If it fails again, block the
-  ticket (below) with the status and the last lines of the step's `.stderr.txt` as the reason.
+  ticket (below) with the status and the last lines of the step's `.stderr.txt` as the reason. A simple
+  ticket's implement step escalates instead of blocking (see "Level").
 
 A fix step that is resumed keeps working even if the engine changed since the implement step.
+
+### Level: simple or complex
+
+Only when some role has levels. Before the implement step, decide the ticket's level from the issue
+(title, body, acceptance criteria, labels) and the code it names, and record `level` and a short
+`level_reason`:
+
+1. An issue label wins: `factory:simple` or `factory:complex`.
+2. **Complex** when the ticket touches any of: game rules or logic (scoring, missions, conditions,
+   anything under a rules folder), networking or multiplayer sync, shaders or rendering code, save data
+   or migrations, code shared by many systems, or more than one system at once; or when it has more than
+   about five acceptance criteria, or says it needs design decisions.
+3. **Simple** when it is contained: tuning numbers, data or config, placing assets or decals, text, one
+   isolated script or component, a change that follows an existing pattern the ticket points to.
+4. When unsure, complex.
+
+Tell the user one line: `#<n> simple → <implementer engine>: <reason>` (or complex).
+
+**Escalation.** A simple ticket moves to complex, for the rest of that ticket only, when:
+
+- its implement step fails twice (any failing status, or no commit after the retry). Rerun the
+  implement step from scratch on the complex engine instead of blocking: `git revert --no-edit
+  BASE..HEAD` first if it left commits, and record the new BASE;
+- or its review has failed after one fix round. The next fix round, and every check after it, uses the
+  complex engines.
+
+Set `escalated: true`, say it in one line (`#<n> escalated to complex: <why>`), and don't count the
+escalation itself as a fix round. A complex ticket never moves down.
 
 ### a. Implement
 
@@ -140,11 +201,32 @@ Role `implement`. When it's `ok`, check:
   it for the final report (the user can inspect or drop the stash).
 
 No new commit is a failure: rerun once with `--resume <session>` and the task "You ended without
-committing. Finish and commit the ticket, then end with the final message." Then block if still none.
+committing. Finish and commit the ticket, then end with the final message." Then block if still none
+(a simple ticket escalates instead).
 
 Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST in the state.
 
+**Test or not.** In `full` mode the ticket is tested; in `light` it is untested. In `auto`, decide now and
+record `tested: true|false` and a short `test_reason` in the state:
+
+1. An issue label wins: `factory:test` means tested, `factory:no-test` means untested.
+2. Otherwise read the WHAT TO TEST steps. A step is **checkable** when a tester could see the result
+   without a person's judgment, using the ways **Testing** in project.md gives: a number, a rule's
+   outcome, a state change, a spawned or removed object, an event, a message, a switch turning
+   something on or off. A step is **for a person** when it is about how something looks, feels or
+   sounds, about timing or smoothness, or needs several players or devices (project.md's **Testing**
+   names what it treats as NEEDS HUMAN).
+3. Tested when at least half the steps are checkable, or when the ticket changes game rules, numbers or
+   logic (anything under a rules folder, a scoring or mission change, a new condition). Untested
+   otherwise. When unsure, test.
+
+Tell the user in the ticket's one-line updates which it was and why (e.g. `#430 untested: all 4 steps
+are about looks`).
+
 ### b. Check: review and test
+
+**Untested ticket:** run only the review step (label `factory:reviewing`, no `factory:testing`), and in
+c and d below treat the test step as not run: there is no test result, no test failures, and no re-test.
 
 Label `factory:reviewing` and `factory:testing` (remove `factory:implementing`). If SETTINGS
 `review_and_test` is `parallel`, start both steps in the same message and wait for both notifications;
@@ -177,8 +259,10 @@ After the test step, check `git status --short` again and stash any new leftover
 ### c. Decide
 
 Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a failed step (rerun once).
+For an untested ticket only the review's verdict counts, the fix task's "Test failures" is "none", and step 3
+below runs the fix review only.
 
-- **Both PASS**: go to d.
+- **Both PASS** (untested: the review passes): go to d.
 - **Any FAIL**: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
   1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
   2. Role `fix`, `--resume <implement session>`, task:
@@ -195,7 +279,11 @@ Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a 
      If the resume fails because the session can't be found, run it without `--resume` and put the
      ticket text above the problems.
   3. Re-check, both again, in parallel per SETTINGS:
-     - Test: the full test task again, with the original WHAT TO TEST plus the fix's WHAT TO TEST.
+     - Test: a **re-test**, not the full list again. Task: the test task header, then
+       `WHAT TO TEST:` with only the steps that FAILED last round plus the fix's WHAT TO TEST, then
+       `PASSED EARLIER:` with every PASSED line from earlier rounds, then `NEEDS HUMAN EARLIER:` with
+       every earlier NEEDS HUMAN line. The tester copies the earlier lines into its result without
+       re-checking them; the automated suite (run again at the new commit) guards against regressions.
      - Review: a **fix review** of `FIX_BASE..HEAD` only. Task: the ticket text, `BASE: <FIX_BASE>`, and
        "This is a fix review. The commits FIX_BASE..HEAD were meant to fix these problems: <the problems
        you sent>." If the first round's review had passed and the fix touched only what the tester
@@ -207,6 +295,11 @@ Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a 
 
 Remove `ready_label` and every `factory:` label, then add `factory:needs-human` if the tester returned
 any NEEDS HUMAN lines, else `factory:done`. Keep the NEEDS HUMAN lines in the state.
+
+For an untested ticket nothing was play-tested, so the label is always `factory:needs-human` and the ticket's
+checks are its whole WHAT TO TEST list: the implementer's, plus each fix's WHAT TO TEST. Store them in
+`needs_human`, each kept as the implementer wrote it, tagged `[<who>]` from the step's own who-plays
+tag (e.g. `Solo:`), matched to **Who checks** in project.md.
 
 If SETTINGS `close_done` is true and the label is `factory:done`, close the issue:
 `gh issue close <n> --reason completed --comment "Done by the factory in <short commit> on branch <branch> (not pushed or merged yet)."`
@@ -238,11 +331,18 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - one line per ticket: number, title, done / blocked (why) / skipped (why), short commit, and closed if so;
    - for each expanded parent: whether all its sub-issues are now done, and whether the parent was closed;
    - which engines actually ran, and any fallback switch;
+   - with levels: each ticket's level (and escalations, with why), and time and cost split by level, so
+     the user can see whether the simple engine is paying off;
    - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
      base URL, cost figures are Claude Code's estimates at Anthropic prices, not the provider's bill;
    - any stashes created, by name;
    - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as
      "do this -> you should see this", with the ticket number.
+   - **Play-test**, when any ticket was untested: one block per finished untested ticket in run order (later
+     tickets build on earlier ones), each with its number, title, short commit and its numbered
+     WHAT TO TEST steps. Say they were reviewed but not play-tested, and that if a step fails the user
+     can tell you the ticket and what they saw: you then run a fix round for it (step 2c, with the
+     user's report as the "Test failures") and a fix review, and add the fix's steps to the list.
 
 Nothing is pushed and no pull request is opened; the user does that. Issues are closed only when
 `close_done` is true, and then only as described above.
