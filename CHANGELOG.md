@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.6
+
+Reuse and simplicity.
+
+- The implementer checks for existing code before writing new code (a new **Where things live**
+  section in project.md says which folders hold what) and writes the simplest code that meets the
+  acceptance criteria. Close matches follow three cases: use as is; extend only when today's behaviour
+  is kept (and run its other callers' tests); otherwise leave it and note a `consolidate:` line.
+- New NOTES lines from the implementer: `new shared:` and `consolidate:`.
+- The reviewer has two new problem kinds, **duplicate** and **overbuilt**, that fail a ticket only in
+  clear cases; borderline cases go to a new non-blocking `SUGGESTIONS:` section. A change to existing
+  shared code that breaks another caller is a **bug**.
+- The orchestrator keeps those lines in `state.json`, can update **Where things live** from
+  `new shared:` lines in the Docs step, and lists **Consolidation candidates** in the final report.
+- Setup drafts **Where things live** from the source tree, and adds it to existing project files.
+
 ## 0.1.5
 
 Plan usage per run.

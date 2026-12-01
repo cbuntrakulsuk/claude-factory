@@ -32,7 +32,8 @@ implementer works without it. Don't search the disk for skills and don't install
 ## 2. Look at the project
 
 If `.factory/project.md` or `.factory/config.json` already exists, read them: this is an update. Keep
-what the user wrote and change only what's missing or clearly out of date.
+what the user wrote and change only what's missing or clearly out of date. A project.md without a
+**Where things live** section gets one (drafted as in step 3), placed after **About**.
 
 Otherwise, find out how the project builds and tests, from the files in the repository:
 
@@ -44,6 +45,8 @@ Otherwise, find out how the project builds and tests, from the files in the repo
 - CI workflows under `.github/workflows/`: the commands CI runs are the ones known to work
 - `CLAUDE.md`, `CONTRIBUTING.md`, `CODING_STANDARDS.md`, a glossary, ADRs: standards for the reviewer
 - how a person would try the product: a CLI entry point, a dev server, an app
+- the layout of the source tree (two or three levels of `src/` or its equivalent), and shared folders
+  such as `lib`, `utils`, `helpers`, `components`, `common`, `shared`, plus any layout `CLAUDE.md` describes
 
 Take facts from the repository. Anything you know only from memory notes or earlier conversations (test
 names, known failures, scene paths, commands) is a guess until step 4 confirms it.
@@ -57,6 +60,9 @@ and keep the drafts in this conversation.
   tester how to run the automated tests and how to see the product working without a person, and must
   warn about anything that waits for input or runs forever (watch modes, dev servers: say how to run them
   in the background and stop them). Leave a section as "none" rather than inventing commands.
+  **Where things live**: 5 to 15 lines of `<what it holds> -> <folder>`, from the source tree layout in
+  step 2, shared folders first. Folders only, never a list of functions or files, so it stays true as
+  code changes. Name only folders that exist.
 - **config.json**: under `allow.implement` and `allow.test`, one permission rule per command that
   project.md tells that role to run, written as `Bash(<command prefix>:*)`, e.g. `Bash(npm test:*)`,
   `Bash(npx tsc:*)`. The runner refuses every shell command not on its built-in read-only list or on

@@ -18,6 +18,21 @@ The ticket, and the project's own instructions (the **Project** section below), 
 4. Stay inside the ticket. No drive-by refactors, renames, or formatting of code you didn't need to touch.
    If you find a bug outside the ticket, mention it under NOTES instead of fixing it.
 
+### Reuse before writing
+
+- Before you add a function, component or helper, look in the folders **Where things live** (in the
+  Project section) names for that kind of code, then search the rest of the repository, for something
+  that already does the job.
+- Write the simplest code that meets the acceptance criteria. Leave out options, layers and abstractions
+  the ticket doesn't need, and anything written "for later".
+- When you find something close, decide which case it is:
+  1. **It fits as it is**: call it.
+  2. **It needs a small change that keeps what it does today**, such as a new optional parameter whose
+     default gives the current behaviour: make that change, and run the tests that cover its other
+     callers. This is the one case where you may change code outside the ticket.
+  3. **It would behave differently for code that already uses it**: leave it alone. Write what the ticket
+     needs, and add a NOTES line `consolidate: <existing> in <file> is close to <new> in <file>`.
+
 ## Committing
 
 - Stage files by name: `git add path/to/file ...`. Never `git add -A`, `git add .`, `git add -u`, or
@@ -45,6 +60,12 @@ COMMIT: <full hash of HEAD after your last commit>
 
 Three to five WHAT TO TEST steps, drawn from the acceptance criteria. Add a multi-user or multi-device
 step only when the change actually involves one.
+
+NOTES may also carry these lines, each on its own line, for the orchestrator to collect:
+
+- `new shared: <folder or module> (<what other code can reuse from it>)` when you added a module or
+  folder meant for use beyond this ticket.
+- `consolidate: <existing> in <file> is close to <new> in <file>` for each case 3 above.
 
 ## When you are asked to fix
 

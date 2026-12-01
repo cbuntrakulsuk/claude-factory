@@ -109,8 +109,12 @@ Keep `RUNS/state.json` current, writing it after every step, so a crashed or int
                  "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
                  "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0,
                  "level": "simple|complex", "level_reason": "...", "escalated": false,
-                 "tested": true, "test_reason": "..." } ] }
+                 "tested": true, "test_reason": "...",
+                 "new_shared": ["..."], "consolidate": ["..."], "suggestions": ["..."] } ] }
 ```
+
+`new_shared` and `consolidate` collect the implementer's `new shared:` and `consolidate:` NOTES lines
+(from the implement step and every fix step); `suggestions` collects the reviewers' SUGGESTIONS lines.
 
 `level` is the ticket's current level (it becomes `complex` when escalated); steps run after a resume
 use the engines for the recorded level.
@@ -236,7 +240,9 @@ No new commit is a failure: rerun once with `--resume <session>` and the task "Y
 committing. Finish and commit the ticket, then end with the final message." Then block if still none
 (a simple ticket escalates instead).
 
-Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST in the state.
+Keep the `implement` session id and the final message's SUMMARY and WHAT TO TEST in the state, and add
+its NOTES lines starting `new shared:` or `consolidate:` to `new_shared` and `consolidate` (do the same
+after each fix step).
 
 **Test or not.** In `full` mode the ticket is tested; in `light` it is untested. In `auto`, decide now and
 record `tested: true|false` and a short `test_reason` in the state:
@@ -291,6 +297,9 @@ After the test step, check `git status --short` again and stash any new leftover
 ### c. Decide
 
 Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a failed step (rerun once).
+A review may end with a `SUGGESTIONS:` section: add its lines to the ticket's `suggestions` and do
+nothing else with them. They never change the verdict, are never sent to a fix step, and never start a
+fix round.
 For an untested ticket only the review's verdict counts, the fix task's "Test failures" is "none", and step 3
 below runs the fix review only.
 
@@ -353,7 +362,9 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
 ## 3. End of run
 
 1. **Docs.** If project.md's **Docs** section isn't "none", do what it says for the tickets that finished,
-   yourself, and commit those changes on their own (stage the files by name).
+   yourself, and commit those changes on their own (stage the files by name). When it says to update
+   **Where things live**, add or adjust one line per area from the finished tickets' `new_shared` lines
+   (folders only, keep the user's lines), and commit that change by itself.
 2. **Parents.** If SETTINGS `close_done` is true, for each expanded parent check its sub-issues again
    (`gh api repos/{owner}/{repo}/issues/<parent>/sub_issues --jq '[.[] | select(.state=="open")] | length'`).
    If none are open, close the parent with `--reason completed` and a comment listing the sub-issues this
@@ -373,6 +384,8 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
      base URL, cost figures are Claude Code's estimates at Anthropic prices, not the provider's bill;
    - any stashes created, by name;
+   - **Consolidation candidates**, when any ticket has `consolidate` or `suggestions` lines: each line
+     with its ticket number, so the user can turn them into cleanup tickets later;
    - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as
      "do this -> you should see this", with the ticket number.
    - **Play-test**, when any ticket was untested: one block per finished untested ticket in run order (later
