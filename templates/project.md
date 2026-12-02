@@ -9,6 +9,12 @@ Every factory step reads this file, so keep it short and concrete: commands that
 
 <!-- One or two sentences: what this project is and who uses it. -->
 
+## Where things live
+
+<!-- One line per area of the code: what it holds -> folder. Folders only, no function lists;
+     5 to 15 lines. The implementer searches these folders for existing code before writing new code.
+     e.g. "Shared UI components -> src/components/", "Date and money helpers -> src/lib/format/" -->
+
 ## Preflight
 
 <!-- Commands that must succeed before a run starts, one per line, each with what it proves.
@@ -48,7 +54,7 @@ manual
 <!-- What the orchestrator updates after a run, for the tickets that finished, e.g.
      "Add an 'as built' line per ticket to docs/CHANGELOG.md". Leave "none" to skip. -->
 
-none
+Update **Where things live** in .factory/project.md from the `new shared:` lines in the implementers' NOTES.
 
 ## Orchestrator-owned files
 

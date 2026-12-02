@@ -2,12 +2,21 @@
 
 <!--
 An example for a Unity project driven through the Unity CLI (`unity` on PATH, Editor open on the project).
-Copy it to .factory/project.md and replace the scene path, known failures and Who checks with your own.
+Copy it to .factory/project.md and replace the folders, scene path, known failures and Who checks with your own.
 -->
 
 ## About
 
 A multiplayer Unity game. Players are the people who check the work.
+
+## Where things live
+
+- Shared gameplay helpers (math, timers, pooling) -> `Assets/Scripts/Common/`
+- Game rules, scoring and missions -> `Assets/Scripts/Rules/`
+- Networking and sync -> `Assets/Scripts/Net/`
+- UI screens and widgets -> `Assets/Scripts/UI/`
+- Editor tools -> `Assets/Editor/`
+- Tests -> `Assets/Tests/`
 
 ## Preflight
 

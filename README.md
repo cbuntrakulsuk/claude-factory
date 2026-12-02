@@ -33,6 +33,10 @@ checks only a person can do.
   `.factory/project.md`, its own permissions, a turn limit, and a wall-clock timeout.
 - **Review and test run in parallel.** Review only reads the committed diff and test runs the program,
   so neither waits for the other. All problems from both go to one fix round.
+- **Reuse over new code.** The implementer looks for existing code before writing its own and keeps it
+  simple. The reviewer fails a ticket for **duplicate** or **overbuilt** code only in clear cases;
+  borderline ones become non-blocking suggestions, listed with the implementer's `consolidate:` notes
+  as **Consolidation candidates** in the final report.
 - **Fixes are reviewed too.** A fix review covers only the fix commits, so it's quick.
 - **A blocked ticket's commits are reverted** (configurable) and tickets that depend on it are skipped,
   so later work never builds on a broken change.
@@ -164,7 +168,9 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 ### `.factory/project.md`
 
 This is the only per-project knowledge the workers get, so keep it concrete. The sections are:
-**About**, **Preflight** (commands that must pass before a run), **Checks** (what the implementer runs),
+**About**, **Where things live** (one line per area of the code: what it holds -> folder; the
+implementer searches there for existing code before writing new code), **Preflight** (commands that
+must pass before a run), **Checks** (what the implementer runs),
 **Testing** (how the tester runs the tests and sees the product working, plus known failures and
 anything that hangs), **Review** (extra standards docs; paths to leave out of the diff), **Who checks**
 (tags that group the final checklist), **Docs** (what the orchestrator updates after a run) and

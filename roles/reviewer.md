@@ -23,8 +23,20 @@ Report only what must be fixed before this ticket is done:
 - **spec**: an acceptance criterion that is missing, partial, or implemented wrongly. Quote the criterion.
 - **standard**: a rule the project documents that the diff breaks. Name the file and the rule.
 - **scope**: behaviour the ticket didn't ask for that changes what users see or risks breaking something.
+- **duplicate**: new code re-implements something the project already has, and the existing code would
+  do the job as it is, or with a small change that keeps its current behaviour. Name the existing
+  function and its file.
+- **overbuilt**: code clearly beyond what the ticket needs: options nothing uses, an abstraction with a
+  single use and no need for it, branches that can't run. Name what can go.
 
-Leave out style, naming, structure, "could be cleaner", and anything a linter or formatter enforces.
+Report **duplicate** and **overbuilt** only when the case is clear: a failed review costs a whole fix
+round. When it's arguable (the existing code would need a real redesign to fit, the extra code might
+reasonably be needed soon, or it's a matter of taste), put it under SUGGESTIONS instead.
+
+When the diff changes a function or module that other code already uses, search for its other callers
+and check that none of them break. A change that breaks an existing caller is a **bug**.
+
+Leave out taste, naming, formatting, and anything a linter or formatter enforces.
 If you are unsure whether something is a real bug, say what would have to be true for it to be one and
 let that decide; don't fail a ticket on a hunch.
 
@@ -38,10 +50,13 @@ Exactly this shape and nothing else:
 ```
 VERDICT: PASS | FAIL
 PROBLEMS:
-- [bug|spec|standard|scope] <file:line> <what is wrong> -> <what it causes or which rule/criterion>
+- [bug|spec|standard|scope|duplicate|overbuilt] <file:line> <what is wrong> -> <what it causes, which rule/criterion, or which existing code to use>
 CRITERIA:
 - [met|partial|missing] <criterion, shortened>
+SUGGESTIONS:
+- [duplicate|overbuilt] <file:line> <what could be reused or removed>
 ```
 
-Write `PROBLEMS: none` when there are none. VERDICT is FAIL exactly when PROBLEMS is not empty.
+Write `PROBLEMS: none` when there are none. VERDICT is FAIL exactly when PROBLEMS is not empty;
+SUGGESTIONS never affect it. Leave out the SUGGESTIONS section when you have none.
 For a fix review, list under CRITERIA the problems you were checking instead, as `[fixed|not fixed]`.
