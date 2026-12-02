@@ -18,10 +18,37 @@ Keep every other key, and the file's `_help`, as they are.
 
 ## Arguments
 
-- none, or `show`: print the effective settings, in a few lines, and where each value comes from
+- `show`: print the effective settings, in a few lines, and where each value comes from
   (default / user / project). Then list the engines available (below).
+- none: print the settings as `show` does, then open the menu (below).
+
+## Menu
+
+With no arguments, ask with the AskUserQuestion tool (a picker, not a typed reply). Two rounds:
+
+1. One question, multi-select: "What do you want to change?" Options: **Engines** (implementer,
+   reviewer, fixer, tester), **Mode** (auto / light / full), **Watch windows**, **Other settings**
+   (fix rounds, close done tickets, review and test order, usage report). If the user picks nothing
+   or cancels, stop.
+2. One question per picked area, at most four in the call, plus a last question **Save for** with
+   options **All my projects** (`~/.claude/factory/config.json`) and **This project only**
+   (`.factory/config.json`). Put the more likely one first: this project when `.factory/config.json`
+   already sets one of the chosen keys, else all projects.
+   - Engines: one question per role the user is likely to change (implementer, reviewer, fixer; the
+     tester only when the mode isn't `light`), each with the available engine names as options, up
+     to four, current first and labelled "(current)". For the fixer add **None** (fix rounds use the
+     implementer). If that would make more than four questions with Save for, ask the roles first
+     and Save for in a third round.
+   - Mode: auto, light, full, with a one-line description each, current labelled.
+   - Watch windows: On / Off.
+   - Other settings: one question for which setting, then its values in the next round.
+   The picker always offers "Other" for a typed answer; treat it like the matching argument below.
+
+Then save exactly as the arguments below would, check any new engine (see Engines), and reply with the
+one-line summary. Change nothing the user didn't pick.
 - `<role> <engine>` or `<role>=<engine>`, several at once: set `roles.implementer`, `roles.reviewer` or
-  `roles.tester`. Role names: `implementer`, `reviewer`, `tester`; `all` sets the three.
+  `roles.tester` or `roles.fixer`. Role names: `implementer`, `reviewer`, `tester`, `fixer`; `all` sets
+  every role. `fixer none` removes the fixer (fix rounds then always use the implementer).
 - `<role>.simple <engine>` / `<role>.complex <engine>`: give a role one engine per ticket level, e.g.
   `implementer.simple opencode`. Setting one level on a role that has a single engine turns it into
   `{ "simple": ..., "complex": ... }` with the old engine on the other level. `<role> <engine>` sets it
