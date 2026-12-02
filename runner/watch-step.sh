@@ -44,8 +44,9 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     w_watcher=$(cygpath -w "$watcher") w_log=$(cygpath -w "$log")
     if command -v wt.exe >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
-      # cmd /k keeps the tab open after the watcher stops.
-      detach wt.exe -w factory new-tab --title "$title" --suppressApplicationTitle \
+      # cmd /k keeps the tab open after the watcher stops. MSYS2_ARG_CONV_EXCL stops Git Bash rewriting
+      # /k into a path (K:/), which made cmd ignore the command and open an empty prompt.
+      detach env MSYS2_ARG_CONV_EXCL="*" wt.exe -w factory new-tab --title "$title" --suppressApplicationTitle \
         cmd.exe /k node "$w_watcher" "$w_log"
       exit 0
     elif command -v mintty >/dev/null 2>&1; then

@@ -15,6 +15,8 @@ Reuse and simplicity.
 - The orchestrator keeps those lines in `state.json`, can update **Where things live** from
   `new shared:` lines in the Docs step, and lists **Consolidation candidates** in the final report.
 - Setup drafts **Where things live** from the source tree, and adds it to existing project files.
+- Fix: on Windows, watch windows opened as an empty `cmd` prompt. Git Bash rewrote `cmd /k` to
+  `cmd K:/`, so the watcher never started.
 
 ## 0.1.5
 
