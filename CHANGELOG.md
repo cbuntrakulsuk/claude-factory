@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.7
+
+Fixer role.
+
+- New optional `roles.fixer` (and run option `fixer=<engine>`). The first fix round still resumes the
+  implementer's session on its engine. When that fix doesn't pass, later rounds start a fresh session
+  on the fixer's engine with the ticket, the diff and the problems. This lets a cheap implementer try
+  first, with a stronger model taking over only when it gets stuck. Unset: no change.
+- Play-test fixes (a failed check you report after the run) get their own rules: first attempt on
+  the implementer, then the fixer if the fix review fails or you say it's still wrong. They don't use
+  up `max_fix_rounds` and never block or revert the ticket; after two attempts the orchestrator asks you.
+- `/factory:config` with no arguments now opens a picker menu for engines, mode, watch windows
+  and other settings, and asks whether to save for all projects or this one. `/factory:config show`
+  only prints the settings.
+
 ## 0.1.6
 
 Reuse and simplicity.

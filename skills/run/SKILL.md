@@ -36,10 +36,11 @@ the run.
 
 | Option | Picks the engine for |
 |---|---|
-| `implementer=<engine>` | implement and fix steps |
+| `implementer=<engine>` | implement steps, and the first fix round |
+| `fixer=<engine>` | fix rounds after a fix that didn't pass (see "Fixer" under 2c) |
 | `reviewer=<engine>` | review steps |
 | `tester=<engine>` | test steps |
-| `all=<engine>` | all three roles |
+| `all=<engine>` | every role |
 | `fallback=<engine>` | replaces any role whose engine runs out of usage (instead of the fallback map) |
 
 These apply to this run only; `/factory:config` changes the saved defaults. The user can also say
@@ -69,7 +70,7 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles, at both levels (leave out the tester in light mode; check it in
+- Every engine named in SETTINGS roles (the fixer too, when set), at both levels (leave out the tester in light mode; check it in
   auto mode), and in the fallback map entries those engines can reach, passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
 - Every command under **Preflight** in project.md succeeds.
@@ -306,7 +307,10 @@ below runs the fix review only.
 - **Both PASS** (untested: the review passes): go to d.
 - **Any FAIL**: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
   1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
-  2. Role `fix`, `--resume <implement session>`, task:
+  2. Role `fix`. Pick the engine and session (see **Fixer** below). The first fix round, or every
+     round when no fixer is set: the implementer's engine, `--resume <implement session>`. A later
+     round with a fixer set: the fixer's engine, a fresh session (no `--resume`), with the fresh-fixer
+     lines below put above the problems. Task:
      ```
      The checks found problems. Fix all of them, commit, and end with the final message
      (SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed.
@@ -319,6 +323,21 @@ below runs the fix review only.
      ```
      If the resume fails because the session can't be found, run it without `--resume` and put the
      ticket text above the problems.
+
+     **Fixer.** SETTINGS `roles.fixer` (one engine or a levels object, like the other roles) is
+     optional; unset means fix rounds always use the implementer. When it is set, it takes every fix
+     round after the first, that is, once a fix has already been made and the checks still fail. It
+     starts fresh rather than resuming the implementer's long session, so put this above the problems:
+     ```
+     Another worker implemented this ticket and tried to fix it, but the checks still fail. You are
+     taking over. Read the ticket, the diff (`git diff <BASE>..HEAD`) and the code it touches, then fix
+     the problems below.
+
+     <the ticket text: title, body, acceptance criteria>
+     BASE: <BASE>
+     ```
+     Say it in one line: `#<n> fix-<k> on <fixer engine>: the earlier fix didn't pass`. Record
+     `fixer_used: true` on the ticket.
   3. Re-check, both again, in parallel per SETTINGS:
      - Test: a **re-test**, not the full list again. Task: the test task header, then
        `WHAT TO TEST:` with only the steps that FAILED last round plus the fix's WHAT TO TEST, then
@@ -391,8 +410,24 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - **Play-test**, when any ticket was untested: one block per finished untested ticket in run order (later
      tickets build on earlier ones), each with its number, title, short commit and its numbered
      WHAT TO TEST steps. Say they were reviewed but not play-tested, and that if a step fails the user
-     can tell you the ticket and what they saw: you then run a fix round for it (step 2c, with the
-     user's report as the "Test failures") and a fix review, and add the fix's steps to the list.
+     can tell you the ticket and what they saw: you then run a play-test fix (below).
+
+## Play-test fixes
+
+When the user reports a failed check after the run (or during it, for a finished ticket), run a fix
+round for that ticket as in step 2c, with the user's report as the "Test failures" and "none" for the
+review problems, then a fix review of what it changed. Engines, per report rather than per ticket:
+
+1. The first attempt uses the implementer, resuming its session, even if the ticket had fix rounds
+   during the run: this is a new problem.
+2. If the fix review fails, or the user says the same thing is still wrong, the next attempt goes to
+   the fixer (fresh session, as in **Fixer**), when one is set; else the implementer again.
+3. Play-test fixes don't count toward `max_fix_rounds` and never block or revert a ticket. After two
+   attempts that didn't work, stop and tell the user what was tried, the commits, and the last
+   problems, and ask how to go on.
+
+Say each attempt in one line (`#<n> play-test fix 1 on opencode`), add the fix's WHAT TO TEST steps to
+the play-test list, and keep the ticket's labels as they were unless the user says it's done.
 
 Nothing is pushed and no pull request is opened; the user does that. Issues are closed only when
 `close_done` is true, and then only as described above.
