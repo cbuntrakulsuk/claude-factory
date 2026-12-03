@@ -85,6 +85,10 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
   `gh issue list --label <ready_label> --state open --json number --jq '.[].number'`.
 - Fetch each with `gh issue view <n> --json number,title,body,labels,state`. Drop closed issues and
   tickets already labelled `factory:done` or `factory:needs-human` unless the user named them directly.
+- **Parent spec.** Record each ticket's `parent`: the expanded parent it came from, otherwise
+  `gh api repos/{owner}/{repo}/issues/<n>/parent --jq .number` (a 404 means none: leave it out). Fetch each
+  distinct parent once with `gh issue view <p> --json number,title,body` and keep it for this run's review
+  tasks (on resume, fetch it again from the recorded `parent`).
 - **Order.** Lowest number first, but move a ticket after any ticket its **Blocked by** section (or native
   blocking link) names. A ticket blocked by an issue that is open and not in this run is skipped: say so.
 
@@ -109,7 +113,7 @@ Keep `RUNS/state.json` current, writing it after every step, so a crashed or int
   "tickets": [ { "n": 412, "title": "...", "status": "pending|implementing|checking|fixing|done|blocked|skipped",
                  "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
                  "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0,
-                 "level": "simple|complex", "level_reason": "...", "escalated": false,
+                 "parent": 416, "level": "simple|complex", "level_reason": "...", "escalated": false,
                  "tested": true, "test_reason": "...",
                  "new_shared": ["..."], "consolidate": ["..."], "suggestions": ["..."] } ] }
 ```
@@ -279,9 +283,14 @@ Ticket #<n>: <title>
 
 <issue body>
 
+Parent spec #<p>: <parent title>
+<parent body>
+
 BASE: <BASE>
 Review the commits BASE..HEAD.
 ```
+
+Leave out the two parent spec lines when the ticket has no `parent`. Fix reviews don't get it.
 
 Test task (role `test`):
 

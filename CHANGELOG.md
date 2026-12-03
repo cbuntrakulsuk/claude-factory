@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.8
+
+Reviews see the parent spec.
+
+- When a ticket is a sub-issue (expanded from a parent, or with a native parent link), its review task
+  also carries the parent issue. The reviewer treats it as context: it reports a **spec** problem only
+  when the diff contradicts the parent, never for parts other tickets cover. Fix reviews don't get it.
+- `state.json` records each ticket's `parent`.
+
 ## 0.1.7
 
 Fixer role.
