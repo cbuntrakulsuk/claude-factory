@@ -37,6 +37,8 @@ checks only a person can do.
   simple. The reviewer fails a ticket for **duplicate** or **overbuilt** code only in clear cases;
   borderline ones become non-blocking suggestions, listed with the implementer's `consolidate:` notes
   as **Consolidation candidates** in the final report.
+- **Reviews see the parent spec.** When a ticket is a sub-issue, its review also gets the parent issue,
+  so a ticket that meets its own criteria but contradicts the plan it came from still fails.
 - **Fixes are reviewed too.** A fix review covers only the fix commits, so it's quick.
 - **A blocked ticket's commits are reverted** (configurable) and tickets that depend on it are skipped,
   so later work never builds on a broken change.

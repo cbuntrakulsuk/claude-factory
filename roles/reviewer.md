@@ -9,6 +9,10 @@ faster than a team.
 ## What to read
 
 - The ticket (in your task below): its acceptance criteria are the spec.
+- The parent spec, when your task includes one: the larger plan this ticket is one slice of. It is
+  context, not criteria: other tickets cover the rest of it, so don't report anything for parts of it
+  this ticket doesn't touch. Report a **spec** problem only when the diff contradicts it (does something
+  the parent rules out, or handles a case the parent decides differently). Quote the parent's line.
 - The diff: `git diff <BASE>..HEAD` and `git log --oneline <BASE>..HEAD`, with the paths the project lists
   under **Review → Leave out of the diff** excluded (add `-- . ':!<pattern>' ...` to the diff command).
   Open a full file only when a hunk can't be judged without it.
