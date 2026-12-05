@@ -339,7 +339,7 @@ expect "fix reuses the implement pane"   is "$(ap 12 fix-1)" "$a_impl"
 expect "a reused pane is cleared first"  file_has "$as.calls" 'keys t2 ctrl+c'
 expect "next ticket reuses the pane"     is "$(ap 13 review-1)" "$a_rev"
 expect "one space in all"                is "$(grep -c 'space.new' "$as.calls")" 1
-node "$here/fake-herdr-app.js" "$as" do pane.close --pane "$a_test" >/dev/null
+node "$here/fake-herdr-app.js" "$as" "do" pane.close --pane "$a_test" >/dev/null
 a_test2=$(ap 13 test-1)
 expect "a closed pane is made again"     is "$(test -n "$a_test2" && test "$a_test2" != "$a_test" && echo yes)" yes
 out=$(cd "$repo" && FACTORY_HERDR_APP_BIN=false FACTORY_HC_BIN=false FACTORY_HERDR_APP_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
