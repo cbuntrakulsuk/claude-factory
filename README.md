@@ -105,6 +105,10 @@ with their times, a count of the tools used between them, and a short final answ
   by default. The steps show in a `factory · <repo>` space, opened in the background, as one grid: implement
   and fix steps on the left, review top right, test bottom right. Every ticket reuses the same three
   panes, each step under a `#<n> <step>` header, so you see all of a run's agents at once.
+  In the herdr app the panes show only the steps (no shell prompt), and the orchestrator moves into
+  that space on the first step, left of the steps, and the space is shown, so the whole run is on one
+  screen (implement top right, review and test below it). Set `FACTORY_HERDR_MOVE=0` to keep the
+  orchestrator where you started it.
 - **Elsewhere**, set `watch` to `true` (or add `watch` to the run's arguments). In the Claude Code
   desktop app the view opens as a tab of the Terminal panel; otherwise the runner opens a terminal
   window (a tab of one "factory" window in Windows Terminal).

@@ -186,8 +186,9 @@ for the user only: never read it, wait on it, or let it change how the run goes.
 - **Inside herdr**: pass `--watch` to the runner on every step. The runner opens the view in herdr
   itself: a space `factory · <repo>` (opened without taking focus) with one grid tab, `steps`:
   a pane for implement and fix steps, one for review steps and one for test steps. Every ticket's
-  steps reuse those panes. Say in the run's first line that steps show in herdr. Don't use the
-  Terminal panel.
+  steps reuse those panes. In the herdr app, your own pane moves into that space on the first step,
+  left of the steps, and the space is shown: that is expected, carry on. Say in the run's first line
+  that steps show in herdr. Don't use the Terminal panel.
 - **In Claude Code's Terminal panel** (you have a tool that runs a command in a new Terminal-panel tab,
   such as `run_in_terminal`): just before starting each step, open a tab titled `#<n> <step>` in the
   repository root (pass its full path as the tab's directory) running, as one literal line:

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// herdr-pane.js: show a factory step in a herdr pane, running watch-step.js there.
+// herdr-pane.js: show a factory step in a herdr pane, running watch-step.js there (in the herdr app,
+// through the pane's watch-lane.js; see showInApp).
 //
 // Usage: node herdr-pane.js <path/to/.factory/runs/<ticket>/<step>.jsonl> [--full]
 //
@@ -59,59 +60,148 @@ function app(...a) {
   return res;
 }
 const hc = (...a) => call(process.env.FACTORY_HC_BIN || 'hc', a);
+const waitFor = (what, fn, ms = 6000) => {
+  for (const end = Date.now() + ms; ; sleep(150)) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+  }
+};
 
 // The herdr app: a space with one "steps" tab, its panes remembered in .factory/runs/herdr-app.json.
+// Each pane's program is watch-lane.js, started by herdr itself (no shell), so the pane shows only
+// the steps. A step is handed to its pane through .factory/runs/herdr-lanes/<lane>.json.
+//
+// The orchestrator (the Claude Code session that runs the factory, $HC_TERMINAL_ID) moves into the
+// grid on its first step, on the left, and the space is shown, so the whole run is on one screen:
+//   ┌──────────────┬───────────────┐
+//   │ orchestrator │ implement     │
+//   │              ├───────┬───────┤
+//   │              │ review│ test  │
+//   └──────────────┴───────┴───────┘
+// If it was the only pane of its tab, a shell is left in its place, so that tab and space stay open.
+// If the person moves it back, it is left where they put it. A later run's orchestrator sends the
+// earlier one back to the tab it came from, when that is still open. FACTORY_HERDR_MOVE=0: never move.
 function showInApp(cwd, spaceName) {
-  const memo = path.join(cwd, '.factory', 'runs', 'herdr-app.json');
+  const runs = path.join(cwd, '.factory', 'runs');
+  const memo = path.join(runs, 'herdr-app.json');
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(memo, 'utf8')); } catch { /* first step */ }
+  const laneFile = (lane) => path.join(runs, 'herdr-lanes', lane + '.json');
+  const laneArgv = (lane) => JSON.stringify([process.execPath, path.join(__dirname, 'watch-lane.js'), laneFile(lane)]);
 
-  const spaces = app('ls').spaces || [];
-  let space = spaces.find((s) => s.id === saved.space) || spaces.find((s) => s.name === spaceName);
-  const panesOf = (sp) => (sp ? sp.tabs.flatMap((t) => t.terminals.map((x) => ({ pane: x.pane, terminal: x.terminal }))) : []);
+  const ls = () => app('ls').spaces || [];
+  const panesOf = (sp) => (sp ? sp.tabs.flatMap((t) => t.terminals.map((x) => ({ pane: x.pane, terminal: x.terminal, tab: t.id }))) : []);
+  let space = ls().find((s) => s.id === saved.space) || ls().find((s) => s.name === spaceName);
   let live = panesOf(space);
-  let lanes = {};
+  const isLive = (v) => live.some((x) => x.pane === v.pane && x.terminal === v.terminal);
+  const lanes = {}, stale = [];
   if (space && space.id === saved.space) {
     for (const [k, v] of Object.entries(saved.lanes || {})) {
-      if (live.some((x) => x.pane === v.pane && x.terminal === v.terminal)) lanes[k] = v;
+      if (!isLive(v)) continue;
+      if (saved.version === 2) lanes[k] = v; else stale.push(v); // a shell from before the panes ran watch-lane.js
     }
   }
+  const name = (p, n) => { try { app('do', 'pane.rename', '--pane', p.pane, '--name', n); } catch { /* only a label */ } };
   if (!space) {
-    const made = app('do', 'space.new', '--name', spaceName, '--folder', cwd, '--tab', 'steps', '--focus', 'false');
-    space = (app('ls').spaces || []).find((s) => s.id === made.space);
+    const made = app('do', 'space.new', '--name', spaceName, '--folder', cwd, '--tab', 'steps', '--argv', laneArgv('implement'), '--focus', 'false');
+    space = ls().find((s) => s.id === made.space);
     live = panesOf(space);
-    lanes = {};
+    lanes.implement = live.find((x) => x.terminal === made.terminal);
+    name(lanes.implement, 'implement');
   }
-  const fresh = new Set();
-  const split = (from, direction) => {
-    const made = app('do', 'pane.split', '--direction', direction, '--pane', from.pane);
-    fresh.add(made.pane);
-    return { pane: made.pane, terminal: made.terminal };
+  const orch = process.env.FACTORY_HERDR_MOVE === '0' ? '' : process.env.HC_TERMINAL_ID || '';
+  let withOrch = Boolean(orch) && live.some((x) => x.terminal === orch);
+  const split = (from, direction, lane) => {
+    const made = app('do', 'pane.split', '--direction', direction, '--pane', from.pane, '--argv', laneArgv(lane));
+    const p = { pane: made.pane, terminal: made.terminal };
+    name(p, lane);
+    return p;
   };
   const ensure = (lane) => {
     if (lanes[lane]) return lanes[lane];
-    let p;
     if (lane === 'implement') {
-      const taken = new Set(Object.values(lanes).map((v) => v.pane));
-      p = live.find((x) => !taken.has(x.pane));
-      if (p) fresh.add(p.pane);
-      else p = split(Object.values(lanes)[0], 'down');
+      const from = live.find((x) => x.terminal === orch) || live.find((x) => !stale.some((s) => s.pane === x.pane)) || live[0];
+      lanes[lane] = split(from, 'right', lane);
     } else if (lane === 'review') {
-      p = split(ensure('implement'), 'right');
+      lanes[lane] = split(ensure('implement'), withOrch ? 'down' : 'right', lane);
     } else { // test
-      p = split(ensure('review'), 'down');
+      lanes[lane] = split(ensure('review'), withOrch ? 'right' : 'down', lane);
     }
-    try { app('do', 'pane.rename', '--pane', p.pane, '--name', lane); } catch { /* the name is only a label */ }
-    lanes[lane] = p;
-    return p;
+    return lanes[lane];
   };
+  const impl = ensure('implement');
+  for (const v of stale) {
+    if (v.terminal !== orch) { try { app('do', 'pane.close', '--pane', v.pane); } catch { /* already gone */ } }
+  }
+
+  // Move a terminal to a tab: take its pane away, then label it with the tab, which herdr shows it in
+  // (to the right of what is there). If labelling fails, it is put back where it was.
+  const findTerm = (t) => {
+    for (const sp of ls()) {
+      for (const tb of sp.tabs) {
+        const x = tb.terminals.find((y) => y.terminal === t);
+        if (x) return { space: sp.id, tab: tb.id, pane: x.pane, alone: tb.terminals.length === 1 };
+      }
+    }
+    return null;
+  };
+  const moveTerm = (t, from, toSpace, toTab) => {
+    app('do', 'terminal.park', '--terminal', t);
+    try {
+      waitFor('the terminal to leave its pane', () => !(JSON.parse(hc('get', t)).labels || {})['herdr.space']);
+      hc('label', t, 'herdr.space=' + toSpace, 'herdr.tab=' + toTab);
+      return waitFor('the terminal to show in its new tab', () => {
+        const w = findTerm(t);
+        return w && w.tab === toTab && w;
+      });
+    } catch (err) {
+      try { hc('label', t, 'herdr.space=' + from.space, 'herdr.tab=' + from.tab); } catch { /* nothing more to try */ }
+      throw err;
+    }
+  };
+
+  // Move the orchestrator in, once: not when it already is here, and not again once moved.
+  let movedOrch = saved.orchestrator === orch || withOrch ? orch || undefined : undefined;
+  let orchFrom = movedOrch && saved.orchestrator === orch ? saved.orchestrator_from : undefined;
+  if (orch && !withOrch && saved.orchestrator !== orch) {
+    const where = findTerm(orch);
+    if (where) { // else it has no pane (a sub-agent), so there is nothing to move
+      try {
+        // An earlier run's orchestrator goes back to the tab it came from, if that is still open.
+        const prev = saved.orchestrator && live.some((x) => x.terminal === saved.orchestrator) && saved.orchestrator_from;
+        if (prev && ls().some((sp) => sp.id === prev.space && sp.tabs.some((tb) => tb.id === prev.tab))) {
+          try { moveTerm(saved.orchestrator, findTerm(saved.orchestrator), prev.space, prev.tab); } catch { /* leave it */ }
+        }
+        // The orchestrator goes left of implement; review and test are made again below it.
+        for (const k of ['review', 'test']) {
+          if (lanes[k]) { try { app('do', 'pane.close', '--pane', lanes[k].pane); } catch { /* gone */ } delete lanes[k]; }
+        }
+        if (where.alone) app('do', 'pane.split', '--direction', 'down', '--pane', where.pane);
+        const p = moveTerm(orch, where, space.id, findTerm(impl.terminal).tab);
+        app('do', 'pane.swap', '--pane', p.pane, '--target', impl.pane);
+        name(p, 'orchestrator');
+        app('do', 'space.select', '--id', space.id);
+        try { app('do', 'pane.focus', '--pane', p.pane); } catch { /* still shown */ }
+        withOrch = true;
+      } catch (err) {
+        console.error('herdr-pane: the orchestrator stays where it is: ' + String(err.message || err).split('\n')[0]);
+      }
+      movedOrch = orch; // moved, or tried: either way, not again
+      orchFrom = { space: where.space, tab: where.tab };
+    }
+  }
+
   const lane = ['implement', 'review', 'test'].includes(laneName) ? laneName : 'implement';
   const p = ensure(lane);
-  fs.writeFileSync(memo, JSON.stringify({ space: space.id, lanes }, null, 2) + '\n');
+  for (const v of Object.values(lanes)) delete v.tab;
+  fs.writeFileSync(memo, JSON.stringify({ version: 2, space: space.id, lanes, orchestrator: movedOrch, orchestrator_from: orchFrom }, null, 2) + '\n');
 
-  if (fresh.has(p.pane)) sleep(800); // let a new pane's shell reach its prompt
-  else { try { hc('keys', p.terminal, 'ctrl+c'); } catch { /* nothing to stop */ } } // an earlier watcher left running
-  hc('send', p.terminal, watchCmd());
+  // Hand the step to the pane's watch-lane.js.
+  let seq = 0;
+  try { seq = JSON.parse(fs.readFileSync(laneFile(lane), 'utf8')).seq || 0; } catch { /* the lane's first step */ }
+  fs.mkdirSync(path.dirname(laneFile(lane)), { recursive: true });
+  fs.writeFileSync(laneFile(lane), JSON.stringify({ seq: seq + 1, log, full: args.includes('--full'), at: Date.now() }) + '\n');
   return p.pane;
 }
 

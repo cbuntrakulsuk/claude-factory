@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // watch-step.js: follow a factory step's live event stream and print it as readable text.
 //
-// Usage: node watch-step.js <path/to/<step>.jsonl> [--full] [--fresh] [--no-color]
+// Usage: node watch-step.js <path/to/<step>.jsonl> [--full] [--fresh] [--since <ms>] [--no-color]
 //
 // By default it shows the step's story: the worker's one-line progress notes, each with its time,
 // a dim count of the tools used between notes, and a short final answer (one line per item, never
@@ -11,6 +11,8 @@
 // --fresh   wait for this run of the step: ignore a log or summary left by an earlier run with the
 //           same name (a rerun), until the runner rewrites it. Use it when the watcher is started
 //           before the step, as the orchestrator does in Claude Code's Terminal panel.
+// --since   with --fresh, count files written from this time (milliseconds since 1970) instead of
+//           from the watcher's start: for a watcher started a moment after it was asked for.
 //
 // --full shows the agent's thinking (when the stream carries it), what it says, each tool call
 // (coloured by kind: reading, editing, running, agents), a short view of each tool result, permission
@@ -18,26 +20,44 @@
 // to appear, starts over if the runner recreates it (a rerun), and stops once the step's result
 // arrives or the runner writes <step>.summary.json (a step that ended without a result).
 // Colours follow NO_COLOR and --no-color.
+//
+// In the herdr app (HC_TERMINAL_ID set) it also reports the step's status to herdr, so the pane shows
+// as working while the step runs and as done (or error) when it ends, with the latest note as its
+// message. These are OSC 7501 sequences, which other terminals ignore; FACTORY_HC_STATUS=1 forces them.
 
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
 const args = process.argv.slice(2);
-const logPath = args.find((a) => !a.startsWith('--'));
+const sinceAt = args.indexOf('--since');
+const logPath = args.find((a, i) => !a.startsWith('--') && !(sinceAt >= 0 && i === sinceAt + 1));
 if (!logPath) {
-  console.error('usage: node watch-step.js <step>.jsonl [--full] [--fresh] [--no-color]');
+  console.error('usage: node watch-step.js <step>.jsonl [--full] [--fresh] [--since <ms>] [--no-color]');
   process.exit(2);
 }
 const color = !args.includes('--no-color') && !process.env.NO_COLOR;
 const fresh = args.includes('--fresh');
 const full = args.includes('--full');
-const startedMs = Date.now() - 1000; // slack for file-time rounding
+const since = sinceAt >= 0 ? Number(args[sinceAt + 1]) : NaN;
+const startedMs = Math.min(Date.now(), Number.isFinite(since) ? since : Infinity) - 1000; // slack for file-time rounding
 // With --fresh, a file counts only once something wrote it after the watcher started.
 const current = (p) => {
-  try { return !fresh || fs.statSync(p).mtimeMs >= startedMs; } catch { return false; }
+  try { const m = fs.statSync(p).mtimeMs; return !fresh || m >= startedMs; } catch { return false; }
 };
 const summaryPath = logPath.replace(/\.jsonl$/, '.summary.json');
+const title = path.basename(path.dirname(path.resolve(logPath))) + ' ' + path.basename(logPath, '.jsonl');
+
+// herdr app status: ESC ] 7501 ; state=<word>:app=factory:msg=<base64> ESC \
+const reportStatus = Boolean(process.env.FACTORY_HC_STATUS || (process.env.HC_TERMINAL_ID && process.stdout.isTTY));
+let lastStatus = '';
+function status(state, msg) {
+  if (!reportStatus) return;
+  const text = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const seq = '\x1b]7501;state=' + state + ':app=factory' +
+    (text ? ':msg=' + Buffer.from(text).toString('base64') : '') + '\x1b\x5c';
+  if (seq !== lastStatus) { process.stdout.write(seq); lastStatus = seq; }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Styles
@@ -230,6 +250,7 @@ function note(e, text, style = white) {
   console.log(stamp(e) + style(first || oneLine(text, room)));
   if (first && words.length) console.log('       ' + style(oneLine(words.join(' '), room)));
   sinceNote = 0;
+  status('working', '#' + title + ': ' + text);
 }
 
 function showStory(e) {
@@ -278,20 +299,28 @@ function showStory(e) {
 // Follow the file by polling: fs.watch is unreliable on Windows and network drives.
 // ---------------------------------------------------------------------------------------------
 let offset = 0, partial = '', announcedWait = false, lastSize = -1, following = !fresh;
-const title = path.basename(path.dirname(path.resolve(logPath))) + ' ' + path.basename(logPath, '.jsonl');
 console.log('\n' + bold(white('▌ #' + title)) + (full ? dim('   ' + logPath) : ''));
+status('idle', '#' + title + ': waiting for the step to start');
 if (full) {
   console.log('  ' + [think('💭 thinking'), white('● says'), blue('○ reads'), yellow('✎ edits'), cyan('$ runs'),
     magenta('◆ agents'), red('✗ error'), yellow('⛔ refused')].join(dim('  ·  ')) + '\n');
 }
-const render = full ? show : showStory;
+const render = (e) => {
+  (full ? show : showStory)(e);
+  if (e.type === 'result') {
+    const ok = e.is_error === false && e.subtype === 'success';
+    const verdict = String(e.result || '').split('\n').map((l) => l.trim()).find((l) => l.startsWith('VERDICT:'));
+    status(ok ? 'done' : 'error', '#' + title + ': ' + (ok ? verdict || 'finished' : 'ended: ' + e.subtype));
+  }
+};
 
 function tick() {
   let size;
   try {
     if (!following && !current(logPath)) throw new Error('old log');
-    following = true;
     size = fs.statSync(logPath).size;
+    if (!following || lastStatus.includes('state=idle')) status('working', '#' + title);
+    following = true;
   } catch {
     if (!announcedWait) { console.log(dim('waiting for the step to start…')); announcedWait = true; }
     return;
@@ -321,7 +350,10 @@ const timer = setInterval(() => {
   tick();
   if (done || (following && current(summaryPath))) {
     tick();
-    if (!done) console.log(red('\n' + clock() + '  the step ended without a result; see ' + path.basename(summaryPath)));
+    if (!done) {
+      console.log(red('\n' + clock() + '  the step ended without a result; see ' + path.basename(summaryPath)));
+      status('error', '#' + title + ': ended without a result');
+    }
     clearInterval(timer);
   }
 }, 500);

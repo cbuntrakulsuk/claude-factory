@@ -286,6 +286,12 @@ expect "only the thought's first sentence" hasnt "$story" 'more detail follows'
 expect "short final answer"              has "$story" 'VERDICT: PASS'
 expect "no tool lines in the story"      hasnt "$story" 'Grep'
 expect "--full shows each tool call"     has "$fullv" 'Grep'
+expect "no herdr status when captured"   hasnt "$story" ']7501;'
+osc=$(FACTORY_HC_STATUS=1 node "$here/../runner/watch-step.js" "$sv" --no-color 2>&1)
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+expect "herdr status: idle at first"     has "$osc" ']7501;state=idle:app=factory:msg='
+expect "herdr status: working on a note" has "$osc" "state=working:app=factory:msg=$(b64 "#$(basename "$(dirname "$sv")") $(basename "$sv" .jsonl): Reading the ticket and the call board.")"
+expect "herdr status: done with verdict" has "$osc" "state=done:app=factory:msg=$(b64 "#$(basename "$(dirname "$sv")") $(basename "$sv" .jsonl): VERDICT: PASS")"
 
 echo "herdr panes: one grid tab for the run, one pane per kind of step"
 # Paths inside one variable aren't converted for Windows programs by Git Bash, so pass native ones.
@@ -317,31 +323,100 @@ expect "one tab in all"                  is "$(node -e 'const s=require(process.
 out=$(cd "$repo" && FACTORY_HERDR_BIN=false FACTORY_HERDR_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
 expect "herdr failure exits 1"           is "$rc" 1
 
-echo "herdr app: the same grid, in a background space"
+echo "herdr app: the same grid, in a background space, each pane running watch-lane.js"
 as=$(native "$tmp/herdr-app-state.json")
-rm -f "$as" "$as.calls" "$repo/.factory/runs/herdr-app.json"
-ap() { (cd "$repo" && FACTORY_HERDR_APP_BIN=node FACTORY_HC_BIN=node FACTORY_HERDR_APP_ARGS="$(native "$here/fake-herdr-app.js") $as" \
+rm -rf "$as" "$as.calls" "$repo/.factory/runs/herdr-app.json" "$repo/.factory/runs/herdr-lanes"
+lanes="$repo/.factory/runs/herdr-lanes"
+# HC_TERMINAL_ID is the orchestrator's terminal: none here, so nothing is moved.
+ap() { (cd "$repo" && HC_TERMINAL_ID="${orch-}" FACTORY_HERDR_APP_BIN=node FACTORY_HC_BIN=node FACTORY_HERDR_APP_ARGS="$(native "$here/fake-herdr-app.js") $as" \
   node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/$1/$2.jsonl" 2>"$tmp/stderr.txt"); }
+orch=""
 a_impl=$(ap 12 implement); rc=$?
 expect "opens a pane"                    is "$rc" 0
 expect "space named for the repo"        file_has "$as.calls" 'do space.new --name factory · repo'
 expect "space opened without focus"      file_has "$as.calls" '--focus false'
 expect "grid tab named steps"            file_has "$as.calls" '--tab steps'
-expect "watcher sent to the pane"        file_has "$as.calls" 'send t2 node'
-expect "watcher waits for this run"      file_has "$as.calls" '--fresh'
+expect "pane runs watch-lane.js, no shell" file_has "$as.calls" 'watch-lane.js'
+expect "nothing typed into the pane"     file_hasnt "$as.calls" 'send '
+expect "step handed to the pane"         file_has "$lanes/implement.json" 'implement.jsonl'
 expect "panes remembered"                file_has "$repo/.factory/runs/herdr-app.json" "\"pane\": \"$a_impl\""
 a_rev=$(ap 12 review-1)
 expect "review splits to the right"      file_has "$as.calls" "do pane.split --direction right --pane $a_impl"
+expect "review's pane runs its lane"     file_has "$as.calls" "herdr-lanes"
 a_test=$(ap 12 test-1)
 expect "test splits down from review"    file_has "$as.calls" "do pane.split --direction down --pane $a_rev"
 expect "test gets its own pane"          is "$(test -n "$a_test" && test "$a_test" != "$a_rev" && echo yes)" yes
 expect "fix reuses the implement pane"   is "$(ap 12 fix-1)" "$a_impl"
-expect "a reused pane is cleared first"  file_has "$as.calls" 'keys t2 ctrl+c'
+expect "fix handed over as the next step" file_has "$lanes/implement.json" '"seq":2'
+expect "...the fix's log"                file_has "$lanes/implement.json" 'fix-1.jsonl'
 expect "next ticket reuses the pane"     is "$(ap 13 review-1)" "$a_rev"
 expect "one space in all"                is "$(grep -c 'space.new' "$as.calls")" 1
 node "$here/fake-herdr-app.js" "$as" "do" pane.close --pane "$a_test" >/dev/null
 a_test2=$(ap 13 test-1)
 expect "a closed pane is made again"     is "$(test -n "$a_test2" && test "$a_test2" != "$a_test" && echo yes)" yes
+expect "the orchestrator isn't moved without one" file_hasnt "$as.calls" 'terminal.park'
+# A memo from before the panes ran watch-lane.js: its shell panes are replaced.
+node -e 'const f=process.argv[1],m=require(f);delete m.version;require("fs").writeFileSync(f,JSON.stringify(m))' "$(native "$repo/.factory/runs/herdr-app.json")"
+a_impl2=$(ap 14 implement)
+expect "an old shell pane is closed"     file_has "$as.calls" "do pane.close --pane $a_impl"
+expect "...and a lane pane made for it"  is "$(test -n "$a_impl2" && test "$a_impl2" != "$a_impl" && echo yes)" yes
+
+echo "herdr app: the orchestrator moves into the grid"
+rm -rf "$as" "$as.calls" "$repo/.factory/runs/herdr-app.json" "$lanes"
+mkdir -p "$repo/.factory/runs/15" "$repo/.factory/runs/16"
+orch=$(node "$here/fake-herdr-app.js" "$as" do space.new --name main --folder x --argv '["claude"]' | node -pe 'JSON.parse(require("fs").readFileSync(0)).terminal')
+o_impl=$(ap 15 implement); rc=$?
+expect "opens a pane"                    is "$rc" 0
+expect "a shell kept in its old place"   file_has "$as.calls" 'do pane.split --direction down --pane p'
+expect "its pane taken away"             file_has "$as.calls" "do terminal.park --terminal $orch"
+expect "labelled into the grid"          file_has "$as.calls" "label $orch herdr.space="
+expect "put left of implement"           file_has "$as.calls" "do pane.swap --pane adopt:p:$orch --target $o_impl"
+expect "the grid shown"                  file_has "$as.calls" 'do space.select'
+expect "the main space stays open"       is "$(node -e 'console.log(require(process.argv[1]).spaces.some(s=>s.name==="main"))' "$as")" true
+expect "orchestrator first in the grid"  is "$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name.startsWith("factory"));console.log(s.tabs[0].terminals[0].terminal)' "$as")" "$orch"
+o_impl_t=$(node -e 'const m=require(process.argv[1]);console.log(m.lanes.implement.terminal)' "$(native "$repo/.factory/runs/herdr-app.json")")
+o_rev=$(ap 15 review-1)
+expect "review under implement"          file_has "$as.calls" "do pane.split --direction down --pane $o_impl"
+ap 15 test-1 >/dev/null
+expect "test right of review"            file_has "$as.calls" "do pane.split --direction right --pane $o_rev"
+expect "moved only once"                 is "$(grep -c 'terminal.park' "$as.calls")" 1
+# A later run's orchestrator moves in and sends this one back to where it came from.
+main=$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name==="main");console.log(s.id+" "+s.tabs[0].id)' "$as")
+orch1=$orch
+orch=$(node "$here/fake-herdr-app.js" "$as" do space.new --name main2 --folder x --argv '["claude"]' | node -pe 'JSON.parse(require("fs").readFileSync(0)).terminal')
+ap 16 implement >/dev/null
+expect "the earlier one sent back"       file_has "$as.calls" "label $orch1 herdr.space=${main% *} herdr.tab=${main#* }"
+expect "the new one in the grid"         is "$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name.startsWith("factory"));console.log(s.tabs[0].terminals.map(t=>t.terminal).join(","))' "$as")" "$orch,$o_impl_t"
+# The person takes it back to their space: it stays there.
+main2=$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name==="main2");console.log(s.id+" "+s.tabs[0].id)' "$as")
+node "$here/fake-herdr-app.js" "$as" do terminal.park --terminal "$orch" >/dev/null
+node "$here/fake-herdr-app.js" "$as" label "$orch" "herdr.space=${main2% *}" "herdr.tab=${main2#* }" >/dev/null
+n=$(grep -c 'terminal.park' "$as.calls")
+ap 16 review-1 >/dev/null
+expect "not moved again once taken back" is "$(grep -c 'terminal.park' "$as.calls")" "$n"
+orch=""
+
+echo "watch-lane: runs each step handed to it"
+lf="$tmp/lane.json" lv="$tmp/lane-a.jsonl"
+cp "$sv" "$lv"
+printf '{"seq":1,"log":"%s","at":%s}\n' "$(native "$lv")" "$(node -p 'Date.now()')" > "$lf"
+touch "$lv"
+FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane.out" 2>&1 &
+lane_pid=$!
+cp "$sv" "$tmp/lane-b.jsonl"
+for _ in $(seq 1 30); do grep -q 'VERDICT' "$tmp/lane.out" && break; sleep 0.2; done
+printf '{"seq":2,"log":"%s","at":%s}\n' "$(native "$tmp/lane-b.jsonl")" "$(node -p 'Date.now()')" > "$lf"
+touch "$tmp/lane-b.jsonl"
+for _ in $(seq 1 30); do grep -q 'lane-b' "$tmp/lane.out" && grep -c VERDICT "$tmp/lane.out" | grep -q 2 && break; sleep 0.2; done
+kill "$lane_pid" 2>/dev/null; wait "$lane_pid" 2>/dev/null
+lane_out=$(cat "$tmp/lane.out")
+expect "first step shown"                has "$lane_out" "lane-a"
+expect "second step shown below it"      has "$lane_out" "lane-b"
+expect "both to their verdict"           is "$(grep -c 'VERDICT: PASS' "$tmp/lane.out")" 2
+old=$(( $(node -p 'Date.now()') - 60000 ))
+printf '{"seq":7,"log":"%s","at":%s}\n' "$(native "$lv")" "$old" > "$lf"
+timeout 2 env FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane2.out" 2>&1
+expect "a step left from an earlier run is skipped" is "$(cat "$tmp/lane2.out")" ""
 out=$(cd "$repo" && FACTORY_HERDR_APP_BIN=false FACTORY_HC_BIN=false FACTORY_HERDR_APP_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
 expect "herdr app failure exits 1"       is "$rc" 1
 

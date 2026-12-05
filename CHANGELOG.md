@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.13
+
+Step status in the herdr app, clean panes, and the orchestrator beside its steps.
+
+- In the herdr app, each step's pane now reports its status: idle while it waits for the step,
+  working while the step runs (with the worker's latest note as the message), and done (with the
+  review's or test's verdict) or error when it ends. Before, the panes only showed a shell.
+- The watcher run without `--fresh` no longer stops at once when the step hasn't started yet.
+- In the herdr app, the step panes show only the steps: each pane's program is the new
+  `runner/watch-lane.js`, started by herdr, instead of a shell with the watcher typed into it, so
+  there is no prompt and no command line. A step is handed to its pane through
+  `.factory/runs/herdr-lanes/<lane>.json`. Panes from an earlier version are replaced.
+- In the herdr app, the orchestrator (the Claude Code session running the factory) moves into the
+  `factory · <repo>` space on the first step, left of the steps, and that space is shown: implement
+  top right, review and test below it. If it was the only pane of its tab, a shell is left in its
+  place so that space stays open. Move it back and it stays there; a later run's orchestrator sends
+  the earlier one back to where it came from. `FACTORY_HERDR_MOVE=0` turns the move off.
+- `watch-step.js --since <ms>`: with `--fresh`, count files written from that time.
+
 ## 0.1.12
 
 The herdr app.
