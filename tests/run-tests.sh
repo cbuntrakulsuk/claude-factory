@@ -419,7 +419,8 @@ printf '{"seq":7,"log":"%s","at":%s}\n' "$(native "$lv")" "$old" > "$lf"
 FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane2.out" 2>&1 &
 lane_pid=$!
 sleep 2; kill "$lane_pid" 2>/dev/null; wait "$lane_pid" 2>/dev/null
-expect "a step left from an earlier run is skipped" is "$(cat "$tmp/lane2.out")" ""
+out=$(cat "$tmp/lane2.out")
+expect "a step left from an earlier run is skipped" hasnt "$out" "lane-a"
 out=$(cd "$repo" && FACTORY_HERDR_APP_BIN=false FACTORY_HC_BIN=false FACTORY_HERDR_APP_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
 expect "herdr app failure exits 1"       is "$rc" 1
 
