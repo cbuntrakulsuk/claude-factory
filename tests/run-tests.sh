@@ -415,7 +415,10 @@ expect "second step shown below it"      has "$lane_out" "lane-b"
 expect "both to their verdict"           is "$(grep -c 'VERDICT: PASS' "$tmp/lane.out")" 2
 old=$(( $(node -p 'Date.now()') - 60000 ))
 printf '{"seq":7,"log":"%s","at":%s}\n' "$(native "$lv")" "$old" > "$lf"
-timeout 2 env FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane2.out" 2>&1
+# macOS has no timeout(1): run it in the background and stop it.
+FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane2.out" 2>&1 &
+lane_pid=$!
+sleep 2; kill "$lane_pid" 2>/dev/null; wait "$lane_pid" 2>/dev/null
 expect "a step left from an earlier run is skipped" is "$(cat "$tmp/lane2.out")" ""
 out=$(cd "$repo" && FACTORY_HERDR_APP_BIN=false FACTORY_HC_BIN=false FACTORY_HERDR_APP_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
 expect "herdr app failure exits 1"       is "$rc" 1
