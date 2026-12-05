@@ -26,8 +26,9 @@ A multiplayer Unity game. Players are the people who check the work.
 
 - Recompile: `unity command script recompile`, then repeat `unity command script recompile_status` until
   it says `completed`. A command sent mid-reload fails with "Invalid response format"; wait and retry.
-- EditMode tests: `unity command test run --mode editor --timeout 600 --result-only` (about 90 s).
-  Run them once at the end, not after every edit.
+- EditMode tests for what you changed: `unity command test run --mode editor --timeout 600 --filter <TestClass>
+  --result-only` (a few seconds). The full suite (same command without `--filter`, about 90 s) is run by
+  the factory after each step, so don't run it yourself.
 - Console errors: `unity command console get --level error --tail 50`.
 
 ## Testing

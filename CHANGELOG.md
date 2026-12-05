@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.1.11
+
+Shutdown when done.
+
+- New run option `shutdown`: the computer turns off two minutes after the run ends, finished or
+  stopped. The final report is also saved to `.factory/runs/report.md`.
+- A watchdog (`runner/shutdown-guard.js`) runs as its own process for the whole run, so it still works
+  if the orchestrating session hangs, waits on a prompt or runs out of usage. When nothing under
+  `.factory/runs/` changes for `shutdown_idle_minutes` (default 90), it shuts down by itself.
+- "cancel shutdown" (or `shutdown-guard.js cancel`) stops it; on Windows `shutdown /a` also works
+  during the countdown.
+
+## 0.1.10
+
+Progress notes, a short live view, and herdr.
+
+- Every worker (implementer, fixer, reviewer, tester) writes one-line progress notes as it works:
+  what it's doing next, or what it decided and why. Each note goes in the same message as the next
+  tool call, so it costs no extra turn.
+- The live view (`watch-step.js`) now shows a step's story by default: each note with its time, a dim
+  count of the tools used between notes, and a short final answer. Every item is cut to one line.
+  When a worker goes eight tool calls without a note, the first sentence of its latest thinking
+  stands in. `--full` gives the old detailed view.
+- herdr: when Claude Code runs inside a herdr pane, the steps show in a `factory · <repo>` workspace,
+  opened in the background, as one grid tab `steps`: implement and fix steps on the left, review top
+  right, test bottom right, all visible at once. Every ticket reuses the same three panes, each step
+  under a `#<n> <step>` header (`runner/herdr-pane.js`).
+- `watch` now defaults to `auto`: on inside herdr, off elsewhere.
+
+## 0.1.9
+
+The full test suite runs once per step, by the runner.
+
+- With `test_command` set, implement and fix steps get the new runner option `--suite`. The worker is
+  told not to run the full suite and to run only the tests for what it changed. After the step commits,
+  the runner runs the suite once, and the orchestrator sends any new failure to the fix round with the
+  review's problems, even for an untested ticket. In one Unity project's history, implementers ran the
+  full suite up to nine times per step, about 100 minutes of waiting over 38 tickets.
+- New failures are found by comparing with the suite at the step's starting commit (normally the
+  previous ticket's result), or with the known failures in project.md when there is none.
+- Suite results are now kept per commit in `.factory/runs/suite/<sha>.txt`, shared across tickets. A
+  test step at the same commit reuses the run. `--suite-timeout` (default 15m) limits it.
+
 ## 0.1.8
 
 Reviews see the parent spec.

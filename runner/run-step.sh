@@ -20,7 +20,12 @@
 #   --max-budget <usd>    spend limit passed to claude --max-budget-usd (API billing only)
 #   --pretest <command>   test steps only: run the project's automated test command once, before the
 #                         tester starts, and give the tester its output instead of having it run the
-#                         suite itself. The result is reused by later test steps at the same commit.
+#                         suite itself. The result is reused by later steps at the same commit.
+#   --suite <command>     implement and fix steps only: tell the worker not to run the full suite, and
+#                         run it once after the step, if the step succeeded and made a commit. The
+#                         result is reused by later steps at the same commit, and is the next step's
+#                         baseline (what already failed before it).
+#   --suite-timeout <t>   wall-clock limit for that run, like --timeout (default 15m)
 #   --watch               open a terminal window that shows the step live, as readable text
 #                         (its thinking, messages, tool calls and results); see watch-step.sh
 #
@@ -31,8 +36,9 @@
 #   <step>.result.json   the final result event, verbatim (its "result" field is the step's answer)
 #   <step>.summary.json  the one-line summary this script prints last
 #   usage.log            plan usage samples from the step's log (see plan-usage.sh)
-#   <step>.automated.txt with --pretest: the test command's output (first line: its exit code)
-#   automated-<sha>.txt  with --pretest: the same, kept per commit so a later test step can reuse it
+#   <step>.automated.txt with --pretest or --suite: the test command's output (first line: its exit code)
+# and, under .factory/runs/suite/:
+#   <sha>.txt            the same, kept per commit so a later step can reuse it or compare against it
 #
 # Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup.
 #
@@ -50,7 +56,7 @@ plugin_root=$(cd "$script_dir/.." && pwd)
 user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
 claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
 
-ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" check=false watch=false
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_timeout=15m check=false watch=false
 allow=()
 
 while [ "$#" -gt 0 ]; do
@@ -66,6 +72,8 @@ while [ "$#" -gt 0 ]; do
     --timeout)    need_arg "$@"; timeout=$2; shift 2 ;;
     --max-budget) need_arg "$@"; budget=$2; shift 2 ;;
     --pretest)    need_arg "$@"; pretest=$2; shift 2 ;;
+    --suite)      need_arg "$@"; suite=$2; shift 2 ;;
+    --suite-timeout) need_arg "$@"; suite_timeout=$2; shift 2 ;;
     --check)      check=true; shift ;;
     --watch)      watch=true; shift ;;
     -h|--help)    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -173,6 +181,10 @@ timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ "$timeout_s" -gt 0 ] || die "--timeout must be more than zero"
 [ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
 [ -z "$pretest" ] || [ "$role" = test ] || die "--pretest is only for --role test"
+[ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || die "--suite is only for --role implement or fix"
+[[ "$suite_timeout" =~ ^([0-9]+)([sm]?)$ ]] || die "--suite-timeout must look like 15, 15m or 90s"
+suite_timeout_s=$(( 10#${BASH_REMATCH[1]} ))
+[ "${BASH_REMATCH[2]}" = s ] || suite_timeout_s=$(( suite_timeout_s * 60 ))
 
 # ---------------------------------------------------------------------------------------------
 # Permissions. Deny rules win over allow rules, so --allow can't reopen anything denied here.
@@ -250,43 +262,54 @@ kill_tree() {
 }
 
 # ---------------------------------------------------------------------------------------------
-# Pretest (test steps). The suite runs here, once, so the tester never reruns it just to read the
-# output a different way. The result is kept per commit: a rerun or a later test step at the same
-# HEAD reuses it. A run that timed out is not kept.
+# The automated suite, run here rather than by a worker: before a test step (--pretest) and after an
+# implement or fix step (--suite). Results are kept per commit under .factory/runs/suite/: a later
+# step at the same HEAD reuses one, and the result at a step's starting commit is its baseline. A
+# run that timed out is not kept.
 # ---------------------------------------------------------------------------------------------
+suite_dir="$root/.factory/runs/suite"
+suite_dir_rel=".factory/runs/suite"
 automated_exit="" automated_reused=false head_sha=""
-if [ -n "$pretest" ]; then
+start_sha=$(git rev-parse HEAD 2>/dev/null) || start_sha=""
+
+# run_suite <command> <deadline in $SECONDS>: writes $automated_file, sets automated_exit,
+# automated_reused and head_sha.
+run_suite() {
+  local cmd=$1 deadline=$2 cache body pid code suite_timed_out=false
   head_sha=$(git rev-parse HEAD 2>/dev/null) || head_sha=""
-  cache_file="$run_dir/automated-${head_sha:-nohead}.txt"
-  if [ -n "$head_sha" ] && [ -f "$cache_file" ]; then
-    cp "$cache_file" "$automated_file"
+  cache="$suite_dir/${head_sha:-nohead}.txt"
+  if [ -n "$head_sha" ] && [ -f "$cache" ]; then
+    cp "$cache" "$automated_file"
     automated_reused=true
   else
     body="$run_dir/$step.automated.tmp"
     # Watched like the step itself, not with `timeout`: macOS has none, and on Windows it can be
     # timeout.exe, which only sleeps.
     set -m
-    bash -c "$pretest" > "$body" 2>&1 < /dev/null &
-    pretest_pid=$!
+    bash -c "$cmd" > "$body" 2>&1 < /dev/null &
+    pid=$!
     set +m
-    pretest_timed_out=false
-    while kill -0 "$pretest_pid" 2>/dev/null; do
-      if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
-        pretest_timed_out=true
-        kill_tree "$pretest_pid"
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        suite_timed_out=true
+        kill_tree "$pid"
         break
       fi
       sleep 1
     done
-    wait "$pretest_pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
     code=$?
-    $pretest_timed_out && code=124
+    $suite_timed_out && code=124
     { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
     rm -f "$body"
-    if [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then cp "$automated_file" "$cache_file"; fi
+    if [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then
+      mkdir -p "$suite_dir" && cp "$automated_file" "$cache"
+    fi
   fi
   automated_exit=$(head -n 1 "$automated_file" | sed 's/^exit code: //')
-fi
+}
+
+[ -n "$pretest" ] && run_suite "$pretest" $((started + timeout_s))
 
 {
   if [ -z "$resume" ]; then
@@ -299,13 +322,20 @@ fi
   cat "$task"
   if [ -n "$pretest" ]; then
     reused_note=""
-    $automated_reused && reused_note=", reused from an earlier test step at the same commit"
+    $automated_reused && reused_note=", reused from an earlier step at the same commit"
     printf '\n\n# Automated tests (already run)\n\n'
     printf 'The runner already ran the automated tests for you, at commit %s:\n\n    %s\n\n' "${head_sha:-unknown}" "$pretest"
     printf "Exit code %s. The full output is in \`%s\` (its first line is the exit code)%s.\n" \
       "$automated_exit" "$run_dir_rel/$step.automated.txt" "$reused_note"
     printf 'Read that file for the automated-tests step. Do not run the full suite again: rerun a single\n'
     printf 'test (with the filter option from Testing) only if you need more detail on a failure.\n'
+  fi
+  if [ -n "$suite" ]; then
+    printf '\n\n# Full test suite (the runner runs it)\n\n'
+    printf 'Do not run the full automated suite yourself. When you finish, the runner runs it once at your\n'
+    printf 'last commit:\n\n    %s\n\n' "$suite"
+    printf 'and any new failure comes back to you as a problem to fix. While you work, run only the tests that\n'
+    printf "cover what you changed, using the project's filter option (see Checks and Testing).\n"
   fi
 } > "$prompt_file" || die "cannot write $prompt_file"
 
@@ -350,6 +380,14 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 wait "$pid" 2>/dev/null
 exit_code=$?
+
+# The suite after an implement or fix step: only when the step finished and moved HEAD, so a failed
+# step (which the orchestrator reruns) or one that committed nothing spends no time on it.
+if [ -n "$suite" ] && ! $timed_out && [ "$exit_code" = 0 ] &&
+   [ "$(git rev-parse HEAD 2>/dev/null)" != "$start_sha" ] &&
+   grep '"type":"result"' "$log" 2>/dev/null | tail -n 1 | grep -q '"is_error":false'; then
+  run_suite "$suite" $((SECONDS + suite_timeout_s))
+fi
 elapsed=$((SECONDS - started))
 # Plan usage samples from this step, for the run's usage report (see plan-usage.sh).
 bash "$script_dir/plan-usage.sh" record "$log" >/dev/null 2>&1 || true
@@ -405,11 +443,13 @@ elif [ "$subtype" = error_max_turns ]; then status=max_turns
 else status=error
 fi
 
-summary=$(printf '{"ok":%s,"status":"%s","ticket":%s,"step":"%s","role":"%s","engine":"%s","session_id":%s,"cost_usd":%s,"duration_ms":%s,"elapsed_s":%s,"num_turns":%s,"subtype":%s,"api_error_status":%s,"exit_code":%s,"result_file":%s,"log":%s,"automated_exit_code":%s}' \
+summary=$(printf '{"ok":%s,"status":"%s","ticket":%s,"step":"%s","role":"%s","engine":"%s","session_id":%s,"cost_usd":%s,"duration_ms":%s,"elapsed_s":%s,"num_turns":%s,"subtype":%s,"api_error_status":%s,"exit_code":%s,"result_file":%s,"log":%s,"automated_exit_code":%s,"automated_file":%s,"suite_baseline_file":%s}' \
   "$ok" "$status" "$ticket" "$step" "$role" "$engine" "$(jopt "$session_id")" "$(jnum "$cost")" \
   "$(jnum "$duration_ms")" "$elapsed" "$(jnum "$num_turns")" "$(jopt "$subtype")" "$(jnum "$api_status")" \
   "$exit_code" "$([ -n "$result_line" ] && jstr "$run_dir_rel/$step.result.json" || printf 'null')" \
-  "$(jstr "$run_dir_rel/$step.jsonl")" "$(jnum "$automated_exit")")
+  "$(jstr "$run_dir_rel/$step.jsonl")" "$(jnum "$automated_exit")" \
+  "$([ -n "$automated_exit" ] && jstr "$run_dir_rel/$step.automated.txt" || printf 'null')" \
+  "$([ -n "$suite" ] && [ -n "$start_sha" ] && [ -f "$suite_dir/$start_sha.txt" ] && jstr "$suite_dir_rel/$start_sha.txt" || printf 'null')")
 printf '%s\n' "$summary" > "$summary_file"
 printf '%s\n' "$summary"
 $ok && exit 0 || exit 1

@@ -47,6 +47,22 @@ let that decide; don't fail a ticket on a hunch.
 When your task says this is a **fix review**, the range is only the fix commits. Check that each listed
 problem is actually fixed and that the fix doesn't break something else; don't re-review the whole ticket.
 
+## Progress notes
+
+A person may be watching you work, through a view that shows only these notes. As you work, write a
+progress note whenever you start something new or make a decision:
+
+- One line, at most about 15 words, in plain words: what you are doing next, or what you decided and
+  why. Never a paragraph, a list or code.
+- Put it in the same message as your next tool call, so it costs no extra turn.
+- About 5 to 15 notes in all. Don't narrate each file you open.
+
+For example:
+- `Reading the diff: 4 files, mostly CallController.`
+- `Criterion 2 is met: the first Offer uses the planned type and district.`
+- `Possible problem: the plan isn't cleared when a Run ends early. Checking.`
+- `Cleared in EndShift after all. No blocking problems.`
+
 ## Your final message
 
 Exactly this shape and nothing else:

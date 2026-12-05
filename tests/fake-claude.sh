@@ -12,6 +12,10 @@ cat > "$out/stdin.txt"
 result() { printf '{"type":"result",%s}\n' "$1"; }
 
 echo '{"type":"system","subtype":"init","session_id":"sess-init"}'
+# FAKE_COMMIT=1: commit like an implementer would, so the runner sees HEAD move.
+if [ "${FAKE_COMMIT:-0}" = 1 ]; then
+  git -c user.name=fake -c user.email=fake@fake commit -q --allow-empty -m "fake work (#12)" >/dev/null
+fi
 # FAKE_RATE: plan usage events to emit, space-separated <5h util>:<5h reset>:<7d util>:<7d reset>.
 read -ra rates <<< "${FAKE_RATE-}"
 for r in ${rates[@]+"${rates[@]}"}; do

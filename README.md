@@ -82,15 +82,35 @@ is git-ignored.
 /factory:run queue               every open issue with the ready label
 /factory:run resume              continue a run that stopped
 /factory:run 412 reviewer=deepseek all=sonnet fallback=haiku
+/factory:run queue shutdown      turn the computer off when the run ends or gets stuck
 ```
 
+**Shutdown.** With `shutdown`, the computer turns off two minutes after the run ends, whether it
+finished or stopped (out of usage, say), with the final report also saved to `.factory/runs/report.md`.
+A watchdog (`runner/shutdown-guard.js`, needs node) runs as its own process from the start of the run.
+If nothing under `.factory/runs/` changes for `shutdown_idle_minutes` (default 90), it decides the run
+is stuck and shuts down by itself. That covers a hung step, a prompt nobody answers, or the
+orchestrating session running out of usage. Say "cancel shutdown" to stop it, or run
+`node <plugin>/runner/shutdown-guard.js cancel` from the project. On Windows, `shutdown /a` also stops
+a shutdown that is counting down. On Linux it uses `systemctl poweroff`, which must work without sudo
+for your user.
+
 The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
-unattended. To see what each worker is doing, set `watch` to `true` (or add `watch` to the run's
-arguments): every step then gets a live view of its thinking, messages, tool calls and results. In
-the Claude Code desktop app it opens as a tab of the Terminal panel beside the conversation (one per
-step; the previous ticket's tabs close when the next ticket starts); elsewhere the runner opens a
-terminal window (a tab of one "factory" window in Windows Terminal). You can also watch any step
-yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from the project.
+unattended. Every worker writes short progress notes as it goes: one line each, such as
+`The first Call is made at Shift start, so I'll plan it during Prep.` The live view shows those notes
+with their times, a count of the tools used between them, and a short final answer.
+
+- **In [herdr](https://herdr.dev)** (Claude Code running in a herdr pane) the view is on by default.
+  The steps show in a `factory · <repo>` workspace, opened in the background, as one grid: implement
+  and fix steps on the left, review top right, test bottom right. Every ticket reuses the same three
+  panes, each step under a `#<n> <step>` header, so you see all of a run's agents at once.
+- **Elsewhere**, set `watch` to `true` (or add `watch` to the run's arguments). In the Claude Code
+  desktop app the view opens as a tab of the Terminal panel; otherwise the runner opens a terminal
+  window (a tab of one "factory" window in Windows Terminal).
+
+You can also watch any step yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from
+the project, or see everything it did (thinking, each tool call and result) with
+`node <plugin>/runner/watch-step.js --full .factory/runs/<ticket>/<step>.jsonl`.
 
 `/factory:config` shows or changes the saved settings:
 
@@ -159,14 +179,15 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
 | `max_turns.<role>` | 200 / 120 / 60 / 80 | Turn limit for implement / fix / review / test. |
 | `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
-| `test_command` | `null` | The project's automated test command. When set, the runner runs it once before each test step (reusing the result at the same commit) and gives the tester the output, so the tester never runs the full suite itself. |
+| `test_command` | `null` | The project's automated test command. When set, the runner runs it once after each implement or fix step that commits, and before each test step, reusing the result at the same commit. Workers never run the full suite themselves: implementers run only the tests for what they changed, and new failures (compared with the suite at the step's starting commit, or the known failures in project.md) go to a fix round. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
-| `watch` | `false` | Open a live view per step (a Terminal-panel tab in the Claude Code app, else a terminal window) that shows the worker: thinking, messages, tool calls and results. Needs node. |
+| `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where each ticket gets a herdr tab with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
+| `shutdown_idle_minutes` | `90` | With the `shutdown` run option: how long `.factory/runs/` may go unchanged before the run counts as stuck and the computer shuts down. Keep it above your longest `timeout_minutes`. |
 | `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
 
@@ -212,6 +233,8 @@ of blocked tickets, under your normal Claude Code permissions.
   <ticket>/<step>.stderr.txt     claude's stderr
   <ticket>/<step>.result.json    final result event; its "result" is the step's answer
   <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
+  report.md                      with shutdown: the final report
+  shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why
 ```
 
 ## Planning tickets
