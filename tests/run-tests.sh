@@ -131,7 +131,6 @@ expect "timed-out pretest not kept"      file_hasnt "$repo/.factory/runs/suite/$
 echo "Suite runs once after an implement or fix step that committed"
 : > "$counter"
 st="echo run >> '$counter'; echo '4 passed, 0 failed'; exit 0"
-base=$(git -C "$repo" rev-parse HEAD)
 mode=success step --step implement --role implement --engine sonnet --suite "$st"
 expect "no commit, no suite run"         is "$(wc -l < "$counter" | tr -d ' ')" 0
 expect "worker told not to run it"       file_has "$tmp/out/stdin.txt" 'Do not run the full automated suite yourself'
@@ -273,7 +272,7 @@ Second line that must not show."
   printf '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"I should plan the first Call during Prep. Then more detail follows here."}'
   for i in 1 2 3 4 5 6 7 8; do printf ',{"type":"tool_use","id":"g%s","name":"Grep","input":{}}' "$i"; done
   printf ']}}\n'
-  echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":120000,"num_turns":9,"result":"VERDICT: PASS\nPROBLEMS:\nnone"}'
+  printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":120000,"num_turns":9,"result":"VERDICT: PASS\nPROBLEMS:\nnone"}'
 } > "$sv"
 story=$(COLUMNS=100 node "$here/../runner/watch-step.js" "$sv" --no-color 2>&1)
 fullv=$(COLUMNS=100 node "$here/../runner/watch-step.js" "$sv" --no-color --full 2>&1)
@@ -309,6 +308,7 @@ expect "split without taking focus"      file_has "$hs.calls" '--no-focus'
 p_fix=$(hp 12 fix-1)
 expect "fix reuses the implement pane"   is "$p_fix" "$p_impl"
 p_test=$(hp 12 test-1)
+expect "test gets its own pane"          is "$(test -n "$p_test" && test "$p_test" != "$p_rev" && echo yes)" yes
 expect "test splits down from review"    file_has "$hs.calls" "pane split --pane $p_rev --direction down"
 expect "next ticket reuses the pane"     is "$(hp 13 implement)" "$p_impl"
 expect "next ticket's review too"        is "$(hp 13 review-1)" "$p_rev"
