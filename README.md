@@ -85,12 +85,21 @@ is git-ignored.
 ```
 
 The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
-unattended. To see what each worker is doing, set `watch` to `true` (or add `watch` to the run's
-arguments): every step then gets a live view of its thinking, messages, tool calls and results. In
-the Claude Code desktop app it opens as a tab of the Terminal panel beside the conversation (one per
-step; the previous ticket's tabs close when the next ticket starts); elsewhere the runner opens a
-terminal window (a tab of one "factory" window in Windows Terminal). You can also watch any step
-yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from the project.
+unattended. Every worker writes short progress notes as it goes: one line each, such as
+`The first Call is made at Shift start, so I'll plan it during Prep.` The live view shows those notes
+with their times, a count of the tools used between them, and a short final answer.
+
+- **In [herdr](https://herdr.dev)** (Claude Code running in a herdr pane) the view is on by default.
+  The steps show in a `factory · <repo>` workspace, opened in the background, as one grid: implement
+  and fix steps on the left, review top right, test bottom right. Every ticket reuses the same three
+  panes, each step under a `#<n> <step>` header, so you see all of a run's agents at once.
+- **Elsewhere**, set `watch` to `true` (or add `watch` to the run's arguments). In the Claude Code
+  desktop app the view opens as a tab of the Terminal panel; otherwise the runner opens a terminal
+  window (a tab of one "factory" window in Windows Terminal).
+
+You can also watch any step yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from
+the project, or see everything it did (thinking, each tool call and result) with
+`node <plugin>/runner/watch-step.js --full .factory/runs/<ticket>/<step>.jsonl`.
 
 `/factory:config` shows or changes the saved settings:
 
@@ -166,7 +175,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
-| `watch` | `false` | Open a live view per step (a Terminal-panel tab in the Claude Code app, else a terminal window) that shows the worker: thinking, messages, tool calls and results. Needs node. |
+| `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where each ticket gets a herdr tab with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
 | `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
 

@@ -43,6 +43,22 @@ repository, are refused, and each refusal costs a turn. Run one plain command pe
 `grep`, `head` or `tail` is fine). Your output
 folder `.factory/runs/<ticket>/` already exists: never `mkdir` it, and never write to `/tmp` or `%TEMP%`.
 
+## Progress notes
+
+A person may be watching you work, through a view that shows only these notes. As you work, write a
+progress note whenever you start something new or make a decision:
+
+- One line, at most about 15 words, in plain words: what you are doing next, or what you decided and
+  why. Never a paragraph, a list or code.
+- Put it in the same message as your next tool call, so it costs no extra turn.
+- About 5 to 15 notes in all. Don't narrate each file you open.
+
+For example:
+- `Recompiling, then opening the city scene in play mode.`
+- `Step 1 passed: the suspect named Traffic Stop in Southside.`
+- `Step 2 failed: the first Offer was a Buy-Bust. Checking it twice.`
+- `Step 4 needs two players; marking it for a person.`
+
 ## Your final message
 
 Exactly this shape and nothing else:

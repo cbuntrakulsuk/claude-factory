@@ -159,10 +159,17 @@ is the `result` field of the JSON in `result_file`; read it from there.
 
 ### Watching a step
 
-Only when SETTINGS `watch` is true (or the run's options include `watch`). Each step then gets a live
-view for the user, showing its thinking, messages, tool calls and results as readable text. The view
-is for the user only: never read it, wait on it, or let it change how the run goes.
+When SETTINGS `watch` is true, or the run's options include `watch`, or `watch` is `auto` (the default)
+and you are running inside herdr. You are inside herdr when `printenv HERDR_ENV` prints `1`: check it
+once, in preflight. Each step then gets a live view for the user: the worker's one-line progress notes
+with their times, a count of the tools it used between notes, and a short final answer. The view is
+for the user only: never read it, wait on it, or let it change how the run goes.
 
+- **Inside herdr**: pass `--watch` to the runner on every step. The runner opens the view in herdr
+  itself: a workspace `factory · <repo>` (opened without taking focus) with one grid tab, `steps`:
+  a pane for implement and fix steps, one for review steps and one for test steps. Every ticket's
+  steps reuse those panes. Say in the run's first line that steps show in herdr. Don't use the
+  Terminal panel.
 - **In Claude Code's Terminal panel** (you have a tool that runs a command in a new Terminal-panel tab,
   such as `run_in_terminal`): just before starting each step, open a tab titled `#<n> <step>` in the
   repository root (pass its full path as the tab's directory) running, as one literal line:
@@ -179,6 +186,9 @@ is for the user only: never read it, wait on it, or let it change how the run go
   and use the next way for the rest of the run.
 - **Otherwise**, pass `--watch` to the runner on every step: it opens a terminal window itself (a tab
   of one "factory" window in Windows Terminal, mintty, Terminal.app or a Linux terminal).
+
+The user can see everything a step did, not just its notes, with
+`node "<WATCHER>" --full .factory/runs/<n>/<step>.jsonl`.
 
 ### Handling a step's status
 

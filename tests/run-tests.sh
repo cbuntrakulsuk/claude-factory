@@ -260,5 +260,62 @@ expect "bad --role exits 2"              is "$rc" 2
 run --ticket 12 --engine
 expect "option without value exits 2"    is "$rc" 2
 
+echo "Watcher story view"
+sv="$tmp/story.jsonl"
+long="This is a long rambling message that goes on and on about many things, well past what any single line in the view could hold, and then keeps going for a second line as well.
+Second line that must not show."
+{
+  echo '{"type":"system","subtype":"init","model":"m1","session_id":"s"}'
+  printf '{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{"content":[{"type":"text","text":"Reading the ticket and the call board."},{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"x"}},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"ls"}}]}}\n'
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"boom"}]}}'
+  echo '{"type":"system","subtype":"permission_denied","tool_name":"Bash","message":"no"}'
+  node -e 'console.log(JSON.stringify({type:"assistant",message:{content:[{type:"text",text:process.argv[1]},{type:"tool_use",id:"c",name:"Edit",input:{}}]}}))' "$long"
+  printf '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"I should plan the first Call during Prep. Then more detail follows here."}'
+  for i in 1 2 3 4 5 6 7 8; do printf ',{"type":"tool_use","id":"g%s","name":"Grep","input":{}}' "$i"; done
+  printf ']}}\n'
+  echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":120000,"num_turns":9,"result":"VERDICT: PASS\nPROBLEMS:\nnone"}'
+} > "$sv"
+story=$(COLUMNS=100 node "$here/../runner/watch-step.js" "$sv" --no-color 2>&1)
+fullv=$(COLUMNS=100 node "$here/../runner/watch-step.js" "$sv" --no-color --full 2>&1)
+longest=$(printf '%s\n' "$story" | awk '{ if (length($0) > m) m = length($0) } END { print m }')
+expect "note shown with its time"        has "$story" 'Reading the ticket and the call board.'
+expect "tools folded into counts"        has "$story" 'read 1 · ran 1 · 1 refused · 1 failed'
+expect "long note kept to two lines"     hasnt "$story" 'Second line that must not show'
+expect "no line wider than the view"     [ "$longest" -le 100 ]
+expect "thought stands in after 8 tools" has "$story" 'I should plan the first Call during Prep.'
+expect "only the thought's first sentence" hasnt "$story" 'more detail follows'
+expect "short final answer"              has "$story" 'VERDICT: PASS'
+expect "no tool lines in the story"      hasnt "$story" 'Grep'
+expect "--full shows each tool call"     has "$fullv" 'Grep'
+
+echo "herdr panes: one grid tab for the run, one pane per kind of step"
+# Paths inside one variable aren't converted for Windows programs by Git Bash, so pass native ones.
+native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+hs=$(native "$tmp/herdr-state.json")
+rm -f "$hs" "$hs.calls"
+mkdir -p "$repo/.factory/runs/13" "$repo/.factory/runs/14"
+hp() { (cd "$repo" && FACTORY_HERDR_BIN=node FACTORY_HERDR_ARGS="$(native "$here/fake-herdr.js") $hs" \
+  node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/$1/$2.jsonl" 2>"$tmp/stderr.txt"); }
+p_impl=$(hp 12 implement); rc=$?
+expect "opens a pane"                    is "$rc" 0
+expect "workspace named for the repo"    file_has "$hs.calls" 'workspace create'
+expect "grid tab named steps"            file_has "$hs.calls" 'tab rename w1:t2 steps'
+expect "watcher started in the pane"     file_has "$hs.calls" "pane run $p_impl node"
+expect "watcher waits for this run"      file_has "$hs.calls" '--fresh'
+p_rev=$(hp 12 review-1)
+expect "review gets its own pane"        [ -n "$p_rev" ] && [ "$p_rev" != "$p_impl" ]
+expect "split to the right"              file_has "$hs.calls" '--direction right'
+expect "split without taking focus"      file_has "$hs.calls" '--no-focus'
+p_fix=$(hp 12 fix-1)
+expect "fix reuses the implement pane"   is "$p_fix" "$p_impl"
+p_test=$(hp 12 test-1)
+expect "test splits down from review"    file_has "$hs.calls" "pane split --pane $p_rev --direction down"
+expect "next ticket reuses the pane"     is "$(hp 13 implement)" "$p_impl"
+expect "next ticket's review too"        is "$(hp 13 review-1)" "$p_rev"
+expect "no tab per ticket"               file_hasnt "$hs.calls" 'tab create'
+expect "one tab in all"                  is "$(node -e 'const s=require(process.argv[1]);console.log(s.tabs.map(t=>t.label).join(","))' "$hs")" 'steps'
+out=$(cd "$repo" && FACTORY_HERDR_BIN=false FACTORY_HERDR_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
+expect "herdr failure exits 1"           is "$rc" 1
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

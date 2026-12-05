@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.10
+
+Progress notes, a short live view, and herdr.
+
+- Every worker (implementer, fixer, reviewer, tester) writes one-line progress notes as it works:
+  what it's doing next, or what it decided and why. Each note goes in the same message as the next
+  tool call, so it costs no extra turn.
+- The live view (`watch-step.js`) now shows a step's story by default: each note with its time, a dim
+  count of the tools used between notes, and a short final answer. Every item is cut to one line.
+  When a worker goes eight tool calls without a note, the first sentence of its latest thinking
+  stands in. `--full` gives the old detailed view.
+- herdr: when Claude Code runs inside a herdr pane, the steps show in a `factory · <repo>` workspace,
+  opened in the background, as one grid tab `steps`: implement and fix steps on the left, review top
+  right, test bottom right, all visible at once. Every ticket reuses the same three panes, each step
+  under a `#<n> <step>` header (`runner/herdr-pane.js`).
+- `watch` now defaults to `auto`: on inside herdr, off elsewhere.
+
 ## 0.1.9
 
 The full test suite runs once per step, by the runner.

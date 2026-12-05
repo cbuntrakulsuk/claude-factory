@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 // watch-step.js: follow a factory step's live event stream and print it as readable text.
 //
-// Usage: node watch-step.js <path/to/<step>.jsonl> [--fresh] [--no-color]
+// Usage: node watch-step.js <path/to/<step>.jsonl> [--full] [--fresh] [--no-color]
 //
+// By default it shows the step's story: the worker's one-line progress notes, each with its time,
+// a dim count of the tools used between notes, and a short final answer (one line per item, never
+// whole paragraphs). When a worker goes several tool calls without a note, the first sentence of its
+// latest thinking stands in for one.
+// --full    show everything instead: thinking, messages, each tool call and a short view of its result.
 // --fresh   wait for this run of the step: ignore a log or summary left by an earlier run with the
 //           same name (a rerun), until the runner rewrites it. Use it when the watcher is started
 //           before the step, as the orchestrator does in Claude Code's Terminal panel.
 //
-// Shows the agent's thinking (when the stream carries it), what it says, each tool call (coloured
-// by kind: reading, editing, running, agents), a short view of each tool result, permission
-// refusals, background tasks and the final answer with its verdict highlighted. Waits for the log
+// --full shows the agent's thinking (when the stream carries it), what it says, each tool call
+// (coloured by kind: reading, editing, running, agents), a short view of each tool result, permission
+// refusals, background tasks and the final answer with its verdict highlighted. Both views wait for the log
 // to appear, starts over if the runner recreates it (a rerun), and stops once the step's result
 // arrives or the runner writes <step>.summary.json (a step that ended without a result).
 // Colours follow NO_COLOR and --no-color.
@@ -21,11 +26,12 @@ const path = require('path');
 const args = process.argv.slice(2);
 const logPath = args.find((a) => !a.startsWith('--'));
 if (!logPath) {
-  console.error('usage: node watch-step.js <step>.jsonl [--fresh] [--no-color]');
+  console.error('usage: node watch-step.js <step>.jsonl [--full] [--fresh] [--no-color]');
   process.exit(2);
 }
 const color = !args.includes('--no-color') && !process.env.NO_COLOR;
 const fresh = args.includes('--fresh');
+const full = args.includes('--full');
 const startedMs = Date.now() - 1000; // slack for file-time rounding
 // With --fresh, a file counts only once something wrote it after the watcher started.
 const current = (p) => {
@@ -41,7 +47,7 @@ const dim = sgr('90'), think = sgr('3;90'), white = sgr('97'), bold = sgr('1'),
   cyan = sgr('36'), blue = sgr('94'), yellow = sgr('33'), red = sgr('91'), green = sgr('92'),
   magenta = sgr('95'), verdictPass = sgr('1;30;42'), verdictFail = sgr('1;97;41');
 
-const width = Math.max(60, Math.min(process.stdout.columns || 120, 160));
+const width = Math.max(60, Math.min(process.stdout.columns || parseInt(process.env.COLUMNS, 10) || 120, 160));
 const rule = (ch) => dim(ch.repeat(Math.min(width, 80)));
 const oneLine = (s, n) => {
   s = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -192,13 +198,93 @@ function show(e) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Story view: one line per progress note, the tools between notes as one dim count line, and a
+// short answer. Nothing here prints more than one line per item.
+// ---------------------------------------------------------------------------------------------
+const NOTE_GAP = 8; // tool calls without a note before a thought stands in for one
+const tally = { read: 0, edit: 0, run: 0, agent: 0, other: 0, refused: 0, error: 0 };
+let sinceNote = 0, lastThought = '';
+const stamp = (e) => {
+  const t = e.timestamp ? new Date(e.timestamp) : null;
+  return dim((t && !isNaN(t) ? t.toTimeString() : new Date().toTimeString()).slice(0, 5) + '  ');
+};
+const firstSentence = (t) => oneLine(String(t).split(/(?<=[.!?])\s|\n/)[0], 400); // note() trims it to two lines
+
+function flushTally() {
+  const words = [['read', 'read'], ['edit', 'edited'], ['run', 'ran'], ['agent', 'started'], ['other', 'used']]
+    .filter(([k]) => tally[k]).map(([k, w]) => w + ' ' + tally[k]);
+  let line = words.join(' · ');
+  if (tally.refused) line += (line ? ' · ' : '') + yellow(tally.refused + ' refused');
+  if (tally.error) line += (line ? ' · ' : '') + red(tally.error + ' failed');
+  if (line) console.log('       ' + dim(line));
+  for (const k of Object.keys(tally)) tally[k] = 0;
+}
+
+// A note gets at most two lines, so it still reads in a narrow herdr pane but never becomes a paragraph.
+function note(e, text, style = white) {
+  flushTally();
+  const room = width - 9;
+  const words = oneLine(text, room * 2).split(' ');
+  let first = '';
+  while (words.length && (first + ' ' + words[0]).trim().length <= room) first = (first + ' ' + words.shift()).trim();
+  console.log(stamp(e) + style(first || oneLine(text, room)));
+  if (first && words.length) console.log('       ' + style(oneLine(words.join(' '), room)));
+  sinceNote = 0;
+}
+
+function showStory(e) {
+  switch (e.type) {
+    case 'system':
+      if (e.subtype === 'init') console.log(dim('model ' + (e.model || '?')) + '\n');
+      else if (e.subtype === 'permission_denied') tally.refused++;
+      return;
+    case 'assistant':
+      for (const b of e.message?.content || []) {
+        if (b.type === 'thinking' && (b.thinking || '').trim()) lastThought = b.thinking.trim();
+        else if (b.type === 'text' && b.text.trim() && !e.parent_tool_use_id) {
+          // The final message repeats as the result; only its first line shows here.
+          const first = b.text.trim().split('\n')[0];
+          if (!/^(SUMMARY|VERDICT|PASSED|FAILED|NEEDS HUMAN|AUTOMATED):/.test(first)) note(e, first);
+        } else if (b.type === 'tool_use') {
+          toolNames.set(b.id, b.name);
+          const k = Object.entries(kinds).find(([, v]) => v.tools.includes(b.name));
+          if (!k || k[0] !== 'plan') tally[k ? k[0] : 'other']++;
+          if (++sinceNote >= NOTE_GAP && lastThought) { note(e, firstSentence(lastThought), think); lastThought = ''; }
+        }
+      }
+      return;
+    case 'user':
+      for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+        if (b.type === 'tool_result' && b.is_error && !/permission/i.test(resultText(b.content))) tally.error++;
+      }
+      return;
+    case 'result': {
+      done = true;
+      flushTally();
+      const ok = e.is_error === false && e.subtype === 'success';
+      const mins = e.duration_ms ? (e.duration_ms / 60000).toFixed(1) + ' min' : '';
+      console.log('\n' + (ok ? green : red)(bold(ok ? '✔ finished' : '✘ ended: ' + e.subtype)) +
+        dim('  ' + mins + ' · ' + (e.num_turns ?? '?') + ' turns'));
+      const lines = String(e.result || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+      const MAX = 14;
+      lines.slice(0, MAX).forEach((l) => console.log('  ' + styleAnswerLine(oneLine(l, width - 4))));
+      if (lines.length > MAX) console.log(dim('  … ' + (lines.length - MAX) + ' more lines in ' + path.basename(logPath, '.jsonl') + '.result.json'));
+      return;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Follow the file by polling: fs.watch is unreliable on Windows and network drives.
 // ---------------------------------------------------------------------------------------------
 let offset = 0, partial = '', announcedWait = false, lastSize = -1, following = !fresh;
 const title = path.basename(path.dirname(path.resolve(logPath))) + ' ' + path.basename(logPath, '.jsonl');
-console.log(bold(white('▌ factory  #' + title)) + dim('   ' + logPath));
-console.log('  ' + [think('💭 thinking'), white('● says'), blue('○ reads'), yellow('✎ edits'), cyan('$ runs'),
-  magenta('◆ agents'), red('✗ error'), yellow('⛔ refused')].join(dim('  ·  ')) + '\n');
+console.log('\n' + bold(white('▌ #' + title)) + (full ? dim('   ' + logPath) : ''));
+if (full) {
+  console.log('  ' + [think('💭 thinking'), white('● says'), blue('○ reads'), yellow('✎ edits'), cyan('$ runs'),
+    magenta('◆ agents'), red('✗ error'), yellow('⛔ refused')].join(dim('  ·  ')) + '\n');
+}
+const render = full ? show : showStory;
 
 function tick() {
   let size;
@@ -212,7 +298,8 @@ function tick() {
   }
   if (size < offset || (size === 0 && lastSize > 0)) {
     console.log(yellow('\n' + clock() + '  log restarted (step rerun)\n'));
-    offset = 0; partial = ''; done = false; toolNames.clear();
+    offset = 0; partial = ''; done = false; toolNames.clear(); sinceNote = 0; lastThought = '';
+    for (const k of Object.keys(tally)) tally[k] = 0;
   }
   lastSize = size;
   if (size > offset) {
@@ -225,7 +312,7 @@ function tick() {
     partial = lines.pop();
     for (const line of lines) {
       if (!line.trim()) continue;
-      try { show(JSON.parse(line)); } catch { /* a line still being written, or not JSON */ }
+      try { render(JSON.parse(line)); } catch { /* a line still being written, or not JSON */ }
     }
   }
 }
