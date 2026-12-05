@@ -6,7 +6,8 @@
 #   watch-step.sh --window <log.jsonl>    open a new terminal window (or tab) that follows it
 #   watch-step.sh <ticket> <step>         the same, for .factory/runs/<ticket>/<step>.jsonl
 #
-# Inside herdr (HERDR_ENV=1), it opens as a pane in the ticket's herdr tab (see herdr-pane.js). Otherwise
+# Inside herdr (the herdr app, HC_TERMINAL_ID set; or standalone herdr, HERDR_ENV=1), it opens as a pane
+# in the run's herdr grid (see herdr-pane.js). Otherwise
 # the window opens in Windows Terminal (all steps as tabs of one "factory" window) or mintty on
 # Windows, Terminal.app on macOS, and the first terminal emulator found on Linux. It stays open after
 # the step ends so you can read it. Needs node; without it, falls back to tail -f of the raw log.
@@ -41,9 +42,10 @@ step=$(basename "$log" .jsonl)
 title="#$ticket $step"
 detach() { ( "$@" >/dev/null 2>&1 & ) ; }
 
-# Inside herdr (or with FACTORY_HERDR_ARGS set, as the tests do): a pane in the ticket's herdr tab.
-# If that fails, fall through to an ordinary window.
-if { [ "${HERDR_ENV:-}" = 1 ] || [ -n "${FACTORY_HERDR_ARGS:-}" ]; } && command -v node >/dev/null 2>&1 &&
+# Inside herdr (or with FACTORY_HERDR_ARGS or FACTORY_HERDR_APP_ARGS set, as the tests do): a pane in
+# the run's herdr grid. If that fails, fall through to an ordinary window.
+if { [ "${HERDR_ENV:-}" = 1 ] || [ -n "${HC_TERMINAL_ID:-}" ] || [ -n "${FACTORY_HERDR_ARGS:-}" ] ||
+     [ -n "${FACTORY_HERDR_APP_ARGS:-}" ]; } && command -v node >/dev/null 2>&1 &&
    node "$script_dir/herdr-pane.js" "$log" >/dev/null; then
   exit 0
 fi

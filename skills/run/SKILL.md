@@ -83,12 +83,17 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - **Tickets.** For each number given, run
   `gh api repos/{owner}/{repo}/issues/<n>/sub_issues --jq '.[] | select(.state=="open") | .number'`.
   If it returns numbers, replace the parent with them (the parent itself is never implemented); if not,
-  keep the number as a ticket. Don't expand further. Drop duplicates. For `queue`, use
+  keep the number as a ticket. Don't expand further. Drop duplicates.
+  **Run exactly what was asked.** Expansion only goes down, from a parent the user named to its
+  sub-issues. A sub-issue the user named runs alone: never add its parent's other sub-issues, its
+  siblings, or tickets it blocks, even when its parent is found below. The user names the parent
+  (`/factory:run 495`) to run the whole set. For `queue`, use
   `gh issue list --label <ready_label> --state open --json number --jq '.[].number'`.
 - Fetch each with `gh issue view <n> --json number,title,body,labels,state`. Drop closed issues and
   tickets already labelled `factory:done` or `factory:needs-human` unless the user named them directly.
 - **Parent spec.** Record each ticket's `parent`: the expanded parent it came from, otherwise
-  `gh api repos/{owner}/{repo}/issues/<n>/parent --jq .number` (a 404 means none: leave it out). Fetch each
+  `gh api repos/{owner}/{repo}/issues/<n>/parent --jq .number` (a 404 means none: leave it out). The
+  parent is only context for the review; finding it adds no tickets to the run. Fetch each
   distinct parent once with `gh issue view <p> --json number,title,body` and keep it for this run's review
   tasks (on resume, fetch it again from the recorded `parent`).
 - **Order.** Lowest number first, but move a ticket after any ticket its **Blocked by** section (or native
@@ -110,7 +115,8 @@ session out of usage), so a stuck run still ends. Record `shutdown: true` in the
 with `shutdown` arms it again. Add to the line below:
 `· shutdown when done (or after <k> min with no progress; say "cancel shutdown" to stop it)`.
 
-Tell the user, in one line, the order and the engines, naming any expanded parent
+Tell the user, in one line, the order and the engines, naming any expanded parent (when a single sub-issue was named, say
+`#488 only (sub-issue of #495; name #495 to run all 7)`)
 (e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
 `... · auto: tester only for rules/logic tickets`, and with levels
 `implementer opencode/sonnet (simple/complex)`),
@@ -172,13 +178,13 @@ is the `result` field of the JSON in `result_file`; read it from there.
 ### Watching a step
 
 When SETTINGS `watch` is true, or the run's options include `watch`, or `watch` is `auto` (the default)
-and you are running inside herdr. You are inside herdr when `printenv HERDR_ENV` prints `1`: check it
-once, in preflight. Each step then gets a live view for the user: the worker's one-line progress notes
+and you are running inside herdr. You are inside herdr when `printenv HC_TERMINAL_ID` prints anything
+(the herdr app) or `printenv HERDR_ENV` prints `1` (standalone herdr): check it once, in preflight. Each step then gets a live view for the user: the worker's one-line progress notes
 with their times, a count of the tools it used between notes, and a short final answer. The view is
 for the user only: never read it, wait on it, or let it change how the run goes.
 
 - **Inside herdr**: pass `--watch` to the runner on every step. The runner opens the view in herdr
-  itself: a workspace `factory · <repo>` (opened without taking focus) with one grid tab, `steps`:
+  itself: a space `factory · <repo>` (opened without taking focus) with one grid tab, `steps`:
   a pane for implement and fix steps, one for review steps and one for test steps. Every ticket's
   steps reuse those panes. Say in the run's first line that steps show in herdr. Don't use the
   Terminal panel.
@@ -474,7 +480,11 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    it.` Do this however the run ends, finished or stopped.
 
 **Cancel shutdown.** Whenever the user asks to cancel or stop the shutdown (during the run or after),
-run `node "<GUARD>" cancel` and say it's cancelled. The run itself goes on. On Windows the user can
+run `node "<GUARD>" cancel` and say it's cancelled. The run itself goes on. The guard can't tell
+when the user interrupts the run, so it stays armed and would shut the computer down once the folder
+goes quiet. When the user's next message after an interrupt doesn't resume the run, cancel it the same
+way and say so in one line. In preflight, when this run's options don't include `shutdown`, run
+`node "<GUARD>" status`; if it reports `"status":"armed"`, cancel it too (it belongs to an earlier run). On Windows the user can
 also stop a shutdown that is counting down with `shutdown /a`.
 
 ## Play-test fixes

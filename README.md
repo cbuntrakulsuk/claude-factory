@@ -79,6 +79,7 @@ is git-ignored.
 /factory:run 412                 one ticket
 /factory:run 412-418 430         a range and a single ticket
 /factory:run 416                 a parent issue: runs its open sub-issues
+/factory:run 417                 one sub-issue of #416: runs just #417
 /factory:run queue               every open issue with the ready label
 /factory:run resume              continue a run that stopped
 /factory:run 412 reviewer=deepseek all=sonnet fallback=haiku
@@ -100,8 +101,8 @@ unattended. Every worker writes short progress notes as it goes: one line each, 
 `The first Call is made at Shift start, so I'll plan it during Prep.` The live view shows those notes
 with their times, a count of the tools used between them, and a short final answer.
 
-- **In [herdr](https://herdr.dev)** (Claude Code running in a herdr pane) the view is on by default.
-  The steps show in a `factory · <repo>` workspace, opened in the background, as one grid: implement
+- **In [herdr](https://herdr.dev)** (Claude Code running in a pane of the herdr app or of standalone herdr) the view is on
+  by default. The steps show in a `factory · <repo>` space, opened in the background, as one grid: implement
   and fix steps on the left, review top right, test bottom right. Every ticket reuses the same three
   panes, each step under a `#<n> <step>` header, so you see all of a run's agents at once.
 - **Elsewhere**, set `watch` to `true` (or add `watch` to the run's arguments). In the Claude Code
@@ -186,7 +187,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
-| `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where each ticket gets a herdr tab with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
+| `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where the steps show in one herdr grid with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
 | `shutdown_idle_minutes` | `90` | With the `shutdown` run option: how long `.factory/runs/` may go unchanged before the run counts as stuck and the computer shuts down. Keep it above your longest `timeout_minutes`. |
 | `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |

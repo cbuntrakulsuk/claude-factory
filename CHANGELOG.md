@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.12
+
+The herdr app.
+
+- The live view now works in the herdr app (herdr-app with herdr-core), not only in standalone herdr.
+  Inside it (`HC_TERMINAL_ID` set), steps show in a `factory · <repo>` space opened in the background,
+  with the same grid as before: implement and fix on the left, review top right, test bottom right.
+  The panes it made are kept in `.factory/runs/herdr-app.json`, so every ticket reuses them.
+- `watch: auto` turns the view on inside either kind of herdr.
+- An interrupted run no longer leaves the shutdown guard armed: the orchestrator cancels it when
+  you next talk to it without resuming, and a run without `shutdown` cancels an earlier run's guard.
+- A sub-issue named on its own runs alone. The orchestrator no longer widens the run to the parent's
+  other sub-issues; name the parent to run the whole set. The run's first line says so.
+
 ## 0.1.11
 
 Shutdown when done.

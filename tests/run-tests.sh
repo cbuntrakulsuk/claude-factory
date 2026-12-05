@@ -317,6 +317,34 @@ expect "one tab in all"                  is "$(node -e 'const s=require(process.
 out=$(cd "$repo" && FACTORY_HERDR_BIN=false FACTORY_HERDR_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
 expect "herdr failure exits 1"           is "$rc" 1
 
+echo "herdr app: the same grid, in a background space"
+as=$(native "$tmp/herdr-app-state.json")
+rm -f "$as" "$as.calls" "$repo/.factory/runs/herdr-app.json"
+ap() { (cd "$repo" && FACTORY_HERDR_APP_BIN=node FACTORY_HC_BIN=node FACTORY_HERDR_APP_ARGS="$(native "$here/fake-herdr-app.js") $as" \
+  node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/$1/$2.jsonl" 2>"$tmp/stderr.txt"); }
+a_impl=$(ap 12 implement); rc=$?
+expect "opens a pane"                    is "$rc" 0
+expect "space named for the repo"        file_has "$as.calls" 'do space.new --name factory · repo'
+expect "space opened without focus"      file_has "$as.calls" '--focus false'
+expect "grid tab named steps"            file_has "$as.calls" '--tab steps'
+expect "watcher sent to the pane"        file_has "$as.calls" 'send t2 node'
+expect "watcher waits for this run"      file_has "$as.calls" '--fresh'
+expect "panes remembered"                file_has "$repo/.factory/runs/herdr-app.json" "\"pane\": \"$a_impl\""
+a_rev=$(ap 12 review-1)
+expect "review splits to the right"      file_has "$as.calls" "do pane.split --direction right --pane $a_impl"
+a_test=$(ap 12 test-1)
+expect "test splits down from review"    file_has "$as.calls" "do pane.split --direction down --pane $a_rev"
+expect "test gets its own pane"          is "$(test -n "$a_test" && test "$a_test" != "$a_rev" && echo yes)" yes
+expect "fix reuses the implement pane"   is "$(ap 12 fix-1)" "$a_impl"
+expect "a reused pane is cleared first"  file_has "$as.calls" 'keys t2 ctrl+c'
+expect "next ticket reuses the pane"     is "$(ap 13 review-1)" "$a_rev"
+expect "one space in all"                is "$(grep -c 'space.new' "$as.calls")" 1
+node "$here/fake-herdr-app.js" "$as" "do" pane.close --pane "$a_test" >/dev/null
+a_test2=$(ap 13 test-1)
+expect "a closed pane is made again"     is "$(test -n "$a_test2" && test "$a_test2" != "$a_test" && echo yes)" yes
+out=$(cd "$repo" && FACTORY_HERDR_APP_BIN=false FACTORY_HC_BIN=false FACTORY_HERDR_APP_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
+expect "herdr app failure exits 1"       is "$rc" 1
+
 echo "Shutdown guard: shuts down when told, when the run goes quiet, and not when cancelled"
 guard="$here/../runner/shutdown-guard.js"
 gruns="$tmp/guard-runs"
