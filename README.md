@@ -159,7 +159,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
 | `max_turns.<role>` | 200 / 120 / 60 / 80 | Turn limit for implement / fix / review / test. |
 | `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
-| `test_command` | `null` | The project's automated test command. When set, the runner runs it once before each test step (reusing the result at the same commit) and gives the tester the output, so the tester never runs the full suite itself. |
+| `test_command` | `null` | The project's automated test command. When set, the runner runs it once after each implement or fix step that commits, and before each test step, reusing the result at the same commit. Workers never run the full suite themselves: implementers run only the tests for what they changed, and new failures (compared with the suite at the step's starting commit, or the known failures in project.md) go to a fix round. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |

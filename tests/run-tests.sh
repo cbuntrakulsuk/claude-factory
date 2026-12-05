@@ -111,13 +111,13 @@ expect "step still runs"                 is "$rc" 0
 expect "suite ran once"                  is "$(wc -l < "$counter" | tr -d ' ')" 1
 expect "output saved for the tester"     file_has "$repo/.factory/runs/12/test-1.automated.txt" 'FooTest'
 expect "exit code is the first line"     is "$(head -n 1 "$repo/.factory/runs/12/test-1.automated.txt")" 'exit code: 1'
-expect "kept per commit"                 file_has "$repo/.factory/runs/12/automated-$sha.txt" 'FooTest'
+expect "kept per commit"                 file_has "$repo/.factory/runs/suite/$sha.txt" 'FooTest'
 expect "tester told it already ran"      file_has "$tmp/out/stdin.txt" 'The runner already ran the automated tests'
 expect "tester gets the file path"       file_has "$tmp/out/stdin.txt" '.factory/runs/12/test-1.automated.txt'
 expect "summary has the exit code"       has "$out" '"automated_exit_code":1'
 mode=success step --step test-2 --role test --engine sonnet --pretest "$pt"
 expect "same commit reuses the result"   is "$(wc -l < "$counter" | tr -d ' ')" 1
-expect "reuse is mentioned"              file_has "$tmp/out/stdin.txt" 'reused from an earlier test step'
+expect "reuse is mentioned"              file_has "$tmp/out/stdin.txt" 'reused from an earlier step'
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
 mode=success step --step test-3 --role test --engine sonnet --pretest "$pt"
 expect "new commit runs it again"        is "$(wc -l < "$counter" | tr -d ' ')" 2
@@ -126,7 +126,41 @@ expect "pretest refused off test steps"  is "$rc" 2
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m three
 mode=success step --step test-4 --role test --engine sonnet --pretest "sleep 30" --timeout 3s
 expect "hung pretest is cut short"       file_has "$repo/.factory/runs/12/test-4.automated.txt" 'exit code: 124'
-expect "timed-out pretest not kept"      file_hasnt "$repo/.factory/runs/12/automated-$(git -C "$repo" rev-parse HEAD).txt" 'exit code: 124'
+expect "timed-out pretest not kept"      file_hasnt "$repo/.factory/runs/suite/$(git -C "$repo" rev-parse HEAD).txt" 'exit code: 124'
+
+echo "Suite runs once after an implement or fix step that committed"
+: > "$counter"
+st="echo run >> '$counter'; echo '4 passed, 0 failed'; exit 0"
+base=$(git -C "$repo" rev-parse HEAD)
+mode=success step --step implement --role implement --engine sonnet --suite "$st"
+expect "no commit, no suite run"         is "$(wc -l < "$counter" | tr -d ' ')" 0
+expect "worker told not to run it"       file_has "$tmp/out/stdin.txt" 'Do not run the full automated suite yourself'
+expect "worker gets the command"         file_has "$tmp/out/stdin.txt" "$st"
+expect "summary has no suite result"     has "$out" '"automated_exit_code":null,"automated_file":null'
+out=$(cd "$repo" && FAKE_MODE=success FAKE_COMMIT=1 bash "$runner" --ticket 12 --task "$tmp/task.md" --step implement \
+  --role implement --engine sonnet --suite "$st" 2>"$tmp/stderr.txt"); rc=$?
+head1=$(git -C "$repo" rev-parse HEAD)
+expect "step exits 0"                    is "$rc" 0
+expect "commit made, suite ran once"     is "$(wc -l < "$counter" | tr -d ' ')" 1
+expect "summary has the exit code"       has "$out" '"automated_exit_code":0,"automated_file":".factory/runs/12/implement.automated.txt"'
+expect "kept for the new commit"         file_has "$repo/.factory/runs/suite/$head1.txt" '4 passed'
+expect "no baseline at the old commit"   has "$out" '"suite_baseline_file":null'
+printf 'exit code: 1\n3 passed, 1 failed: OldTest\n' > "$repo/.factory/runs/suite/$head1.txt"
+out=$(cd "$repo" && FAKE_MODE=success FAKE_COMMIT=1 bash "$runner" --ticket 12 --task "$tmp/task.md" --step fix-1 \
+  --role fix --engine sonnet --resume sess-ok --suite "$st" 2>"$tmp/stderr.txt"); rc=$?
+expect "fix runs it again"               is "$(wc -l < "$counter" | tr -d ' ')" 2
+expect "resumed fix still told"          file_has "$tmp/out/stdin.txt" 'Do not run the full automated suite yourself'
+expect "baseline is the start commit"    has "$out" "\"suite_baseline_file\":\".factory/runs/suite/$head1.txt\""
+out=$(cd "$repo" && FAKE_MODE=maxturns FAKE_COMMIT=1 bash "$runner" --ticket 12 --task "$tmp/task.md" --step fix-2 \
+  --role fix --engine sonnet --suite "$st" 2>"$tmp/stderr.txt"); rc=$?
+expect "failed step skips the suite"     is "$(wc -l < "$counter" | tr -d ' ')" 2
+mode=success step --step review-4 --role review --engine sonnet --suite "$st"
+expect "suite refused off implement/fix" is "$rc" 2
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m four
+out=$(cd "$repo" && FAKE_MODE=success FAKE_COMMIT=1 bash "$runner" --ticket 12 --task "$tmp/task.md" --step fix-3 \
+  --role fix --engine sonnet --suite "sleep 30" --suite-timeout 3s 2>"$tmp/stderr.txt"); rc=$?
+expect "hung suite is cut short"         file_has "$repo/.factory/runs/12/fix-3.automated.txt" 'exit code: 124'
+expect "step itself still ok"            has "$out" '"ok":true,"status":"ok"'
 
 echo "Project engines and project file win"
 mkdir -p "$repo/.factory/engines"

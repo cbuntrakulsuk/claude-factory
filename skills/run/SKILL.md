@@ -114,7 +114,7 @@ Keep `RUNS/state.json` current, writing it after every step, so a crashed or int
                  "base": "<sha>", "implement_session": "<id>", "fix_rounds": 0, "commit": "<sha>",
                  "what_to_test": "...", "needs_human": ["..."], "reason": "...", "cost_usd": 0,
                  "parent": 416, "level": "simple|complex", "level_reason": "...", "escalated": false,
-                 "tested": true, "test_reason": "...",
+                 "tested": true, "test_reason": "...", "suite": "pass|fail|not run (...)", "suite_failures": ["..."],
                  "new_shared": ["..."], "consolidate": ["..."], "suggestions": ["..."] } ] }
 ```
 
@@ -140,13 +140,16 @@ Write the step's task to `RUNS/<n>/<step>.task.md`, then start it in the backgro
 bash "<RUNNER>" --ticket <n> --step <step> --role <role> --engine <engine> --task .factory/runs/<n>/<step>.task.md \
   --max-turns <SETTINGS.max_turns[role]> --timeout <SETTINGS.timeout_minutes[role]>m \
   [--allow '<rule>' for each SETTINGS.allow[implement|review|test]] [--max-budget <SETTINGS.max_budget_usd>] [--resume <id>] \
-  [--pretest '<SETTINGS.test_command>'] [--watch]
+  [--pretest '<SETTINGS.test_command>'] [--suite '<SETTINGS.test_command>'] [--watch]
 ```
 
 `<role>` is `implement`, `fix`, `review` or `test`; fix uses the `allow.implement` rules. Pass `--pretest`
 on test steps only, and only when SETTINGS `test_command` is set: the runner then runs the automated
 suite once before the tester starts (reusing the result for a later test step at the same commit) and
-hands the tester its output, so the tester never runs the full suite itself. See "Watching a step"
+hands the tester its output, so the tester never runs the full suite itself. Pass `--suite` on implement
+and fix steps, again only when `test_command` is set: the worker is told not to run the full suite, and
+the runner runs it once after the step, if the step committed (see "Suite result"). A later test step at
+the same commit reuses that run. See "Watching a step"
 for SETTINGS `watch`. Step names number each repeat: `implement`, `review-1`, `test-1`, `fix-1`, `review-2`, `test-2`, ...
 
 The runner adds the role's instructions and project.md to the prompt itself; the task file holds only
@@ -193,6 +196,23 @@ is for the user only: never read it, wait on it, or let it change how the run go
   ticket's implement step escalates instead of blocking (see "Level").
 
 A fix step that is resumed keeps working even if the engine changed since the implement step.
+
+### Suite result
+
+After an `ok` implement or fix step run with `--suite`, read the summary's `automated_exit_code`:
+
+- `null`: the suite didn't run (the step made no commit). Nothing to do.
+- `0`: it passed. Record `suite: "pass"` on the ticket.
+- `124`: it timed out. Record `suite: "not run (timed out)"`, carry on, and list it in the final report.
+- Anything else: read the output (`automated_file`) and work out which tests failed. A failure is
+  **new** unless it also fails in the baseline: the file in `suite_baseline_file` (the suite at the
+  step's starting commit) when it isn't `null`, otherwise the known failures listed in project.md's
+  **Testing**. Only new failures count. Record them as `suite_failures` (test names and the first line
+  of each error) and `suite: "fail"`, or `suite: "pass"` when every failure was already there.
+
+`suite_failures` count as test failures in step c, even for an untested ticket: they go to the fix
+round under "Test failures", as `AUTOMATED: new failures: <names, with their first error lines>`. Never
+start a fix just for them while a review or test step is still running: they wait for the same round.
 
 ### Level: simple or complex
 
@@ -269,7 +289,8 @@ are about looks`).
 ### b. Check: review and test
 
 **Untested ticket:** run only the review step (label `factory:reviewing`, no `factory:testing`), and in
-c and d below treat the test step as not run: there is no test result, no test failures, and no re-test.
+c and d below treat the test step as not run: there is no test result, no tester failures, and no
+re-test. The suite's new failures still count (see "Suite result").
 
 Label `factory:reviewing` and `factory:testing` (remove `factory:implementing`). If SETTINGS
 `review_and_test` is `parallel`, start both steps in the same message and wait for both notifications;
@@ -310,11 +331,13 @@ Parse `VERDICT:` from each result. A result with no `VERDICT:` line counts as a 
 A review may end with a `SUGGESTIONS:` section: add its lines to the ticket's `suggestions` and do
 nothing else with them. They never change the verdict, are never sent to a fix step, and never start a
 fix round.
-For an untested ticket only the review's verdict counts, the fix task's "Test failures" is "none", and step 3
-below runs the fix review only.
+For an untested ticket only the review's verdict and the suite's new failures count, the fix task's
+"Test failures" holds only the suite's new failures (or "none"), and step 3 below runs the fix review only.
 
-- **Both PASS** (untested: the review passes): go to d.
-- **Any FAIL**: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
+Clear `suite_failures` when a new fix step's suite result comes in; the latest one is what counts.
+
+- **Both PASS** (untested: the review passes), and no `suite_failures`: go to d.
+- **Any FAIL**, or `suite_failures`: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
   1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
   2. Role `fix`. Pick the engine and session (see **Fixer** below). The first fix round, or every
      round when no fixer is set: the implementer's engine, `--resume <implement session>`. A later
@@ -328,7 +351,7 @@ below runs the fix review only.
      <the PROBLEMS lines, or "none">
 
      Test failures:
-     <the FAILED lines and the AUTOMATED line, or "none">
+     <the FAILED lines and the AUTOMATED line, plus the suite's new failures (see "Suite result"), or "none">
      ```
      If the resume fails because the session can't be found, run it without `--resume` and put the
      ticket text above the problems.
@@ -358,7 +381,8 @@ below runs the fix review only.
        you sent>." If the first round's review had passed and the fix touched only what the tester
        reported, still run the fix review: unreviewed fix code is how regressions get in.
   4. Back to the start of c.
-- **Any FAIL with no fix rounds left**: block the ticket with the remaining PROBLEMS and FAILED lines.
+- **Any FAIL with no fix rounds left**: block the ticket with the remaining PROBLEMS and FAILED lines,
+  and the suite's new failures.
 
 ### d. Done
 
@@ -412,6 +436,7 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
    - time and cost: total and per role, from the summaries (`elapsed_s`, `cost_usd`). For engines with a
      base URL, cost figures are Claude Code's estimates at Anthropic prices, not the provider's bill;
    - any stashes created, by name;
+   - any ticket whose suite didn't run (`suite: "not run (...)"`), so the user can run it;
    - **Consolidation candidates**, when any ticket has `consolidate` or `suggestions` lines: each line
      with its ticket number, so the user can turn them into cleanup tickets later;
    - **Checks for you**: every NEEDS HUMAN line from every ticket, grouped by its `[who]` tag, each as

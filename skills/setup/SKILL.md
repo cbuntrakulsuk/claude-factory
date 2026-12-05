@@ -69,8 +69,10 @@ and keep the drafts in this conversation.
   these lists, so a missing rule means a check silently can't run. Don't add rules for `git push`, `rm`,
   or anything that deploys or publishes: the runner denies those regardless.
   Set `test_command` to the one command that runs the full automated suite non-interactively (the same
-  one **Testing** names), so the runner runs it once per test step instead of the tester. Leave it
-  `null` if the suite needs setup a plain command can't do.
+  one **Testing** names), so the runner runs it once after each implement or fix step and before each
+  test step, instead of the workers. Leave it `null` if the suite needs setup a plain command can't do.
+  In **Checks**, say how to run only some tests (a file, a name filter): implementers then run just
+  the tests for what they changed.
   Leave `roles` on the defaults unless the user said otherwise.
 
 Also work out which labels are missing (step 5 lists them): `gh label list --limit 200 --json name --jq '.[].name'`.

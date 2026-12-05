@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.9
+
+The full test suite runs once per step, by the runner.
+
+- With `test_command` set, implement and fix steps get the new runner option `--suite`. The worker is
+  told not to run the full suite and to run only the tests for what it changed. After the step commits,
+  the runner runs the suite once, and the orchestrator sends any new failure to the fix round with the
+  review's problems, even for an untested ticket. In one Unity project's history, implementers ran the
+  full suite up to nine times per step, about 100 minutes of waiting over 38 tickets.
+- New failures are found by comparing with the suite at the step's starting commit (normally the
+  previous ticket's result), or with the known failures in project.md when there is none.
+- Suite results are now kept per commit in `.factory/runs/suite/<sha>.txt`, shared across tickets. A
+  test step at the same commit reuses the run. `--suite-timeout` (default 15m) limits it.
+
 ## 0.1.8
 
 Reviews see the parent spec.

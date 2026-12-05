@@ -12,9 +12,11 @@ The ticket, and the project's own instructions (the **Project** section below), 
    and the domain glossary and ADRs if the project has them, before touching code in an area.
 2. If a `tdd` skill is available and the project has tests, use it at the seams the ticket names.
    Otherwise add or update tests the way the surrounding code does.
-3. Run the project's **Checks** as you go: typecheck and single test files often, the full suite once at
-   the end. A check you cannot run (command refused, tool missing) goes under NOTES; don't look for a way
-   around a refused command.
+3. Run the project's **Checks** as you go: typecheck or compile, and only the tests that cover what you
+   changed (one file, or a filter). Don't rerun the whole suite to check one fix. If your task ends with
+   **Full test suite (the runner runs it)**, never run the full suite: the runner does, after you finish.
+   Otherwise run it once, at the end. A check you cannot run (command refused, tool missing) goes under
+   NOTES; don't look for a way around a refused command.
 4. Stay inside the ticket. No drive-by refactors, renames, or formatting of code you didn't need to touch.
    If you find a bug outside the ticket, mention it under NOTES instead of fixing it.
 
