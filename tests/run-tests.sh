@@ -317,5 +317,37 @@ expect "one tab in all"                  is "$(node -e 'const s=require(process.
 out=$(cd "$repo" && FACTORY_HERDR_BIN=false FACTORY_HERDR_ARGS=x node "$here/../runner/herdr-pane.js" "$repo/.factory/runs/12/implement.jsonl" 2>&1); rc=$?
 expect "herdr failure exits 1"           is "$rc" 1
 
+echo "Shutdown guard: shuts down when told, when the run goes quiet, and not when cancelled"
+guard="$here/../runner/shutdown-guard.js"
+gruns="$tmp/guard-runs"
+gstate() { node -e 'const s=require(process.argv[1]);console.log(s.status+"|"+(s.reason||""))' "$(native "$gruns/shutdown.json")"; }
+gwait() { # gwait <seconds>: until the fake shutdown ran, or the time is up
+  local i=0; while [ ! -f "$gruns/shut.txt" ] && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done; }
+g() { (cd "$repo" && FACTORY_SHUTDOWN_POLL=0.2 FACTORY_SHUTDOWN_CMD="echo shut > \"$(native "$gruns/shut.txt")\"" \
+  node "$guard" "$@" --runs "$(native "$gruns")" 2>"$tmp/stderr.txt"); }
+rm -rf "$gruns"
+out=$(g arm --idle 1h --grace 0s); rc=$?
+expect "arms"                            has "$out" '"ok":true,"status":"armed"'
+expect "keeps its folder out of git"     file_has "$gruns/.gitignore" '*'
+out=$(g now --reason "run finished"); gwait 10
+expect "now shuts down"                  [ -f "$gruns/shut.txt" ]
+expect "records why"                     is "$(gstate)" 'shut_down|run finished'
+expect "logs it"                         file_has "$gruns/shutdown.log" 'run finished'
+rm -f "$gruns/shut.txt"
+out=$(g arm --idle 2s --grace 0s); gwait 15
+expect "a quiet run shuts down"          [ -f "$gruns/shut.txt" ]
+expect "says the run looks stuck"        has "$(gstate)" 'looks stuck'
+rm -f "$gruns/shut.txt"
+out=$(g arm --idle 3s --grace 0s)
+for _ in 1 2 3 4 5 6; do sleep 1; touch "$gruns/state.json"; done
+expect "activity keeps it armed"         [ ! -f "$gruns/shut.txt" ]
+out=$(g cancel)
+expect "cancel reports it"               has "$out" '"status":"cancelled","was":"armed"'
+sleep 4
+expect "cancelled: no shutdown"          [ ! -f "$gruns/shut.txt" ]
+out=$(g arm --idle 1h --grace 3s); out=$(g now); sleep 1; out=$(g cancel); sleep 3
+expect "cancel during the grace period"  [ ! -f "$gruns/shut.txt" ]
+expect "state says cancelled"            has "$(gstate)" 'cancelled|'
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

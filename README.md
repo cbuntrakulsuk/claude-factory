@@ -82,7 +82,18 @@ is git-ignored.
 /factory:run queue               every open issue with the ready label
 /factory:run resume              continue a run that stopped
 /factory:run 412 reviewer=deepseek all=sonnet fallback=haiku
+/factory:run queue shutdown      turn the computer off when the run ends or gets stuck
 ```
+
+**Shutdown.** With `shutdown`, the computer turns off two minutes after the run ends, whether it
+finished or stopped (out of usage, say), with the final report also saved to `.factory/runs/report.md`.
+A watchdog (`runner/shutdown-guard.js`, needs node) runs as its own process from the start of the run.
+If nothing under `.factory/runs/` changes for `shutdown_idle_minutes` (default 90), it decides the run
+is stuck and shuts down by itself. That covers a hung step, a prompt nobody answers, or the
+orchestrating session running out of usage. Say "cancel shutdown" to stop it, or run
+`node <plugin>/runner/shutdown-guard.js cancel` from the project. On Windows, `shutdown /a` also stops
+a shutdown that is counting down. On Linux it uses `systemctl poweroff`, which must work without sudo
+for your user.
 
 The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
 unattended. Every worker writes short progress notes as it goes: one line each, such as
@@ -176,6 +187,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
 | `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where each ticket gets a herdr tab with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
+| `shutdown_idle_minutes` | `90` | With the `shutdown` run option: how long `.factory/runs/` may go unchanged before the run counts as stuck and the computer shuts down. Keep it above your longest `timeout_minutes`. |
 | `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
 
@@ -221,6 +233,8 @@ of blocked tickets, under your normal Claude Code permissions.
   <ticket>/<step>.stderr.txt     claude's stderr
   <ticket>/<step>.result.json    final result event; its "result" is the step's answer
   <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
+  report.md                      with shutdown: the final report
+  shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why
 ```
 
 ## Planning tickets

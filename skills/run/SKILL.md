@@ -12,6 +12,7 @@ Paths used below:
 - `RUNNER` = `${CLAUDE_PLUGIN_ROOT}/runner/run-step.sh` (always run it with `bash "<RUNNER>" ...`)
 - `WATCHER` = `${CLAUDE_PLUGIN_ROOT}/runner/watch-step.js`
 - `USAGE` = `${CLAUDE_PLUGIN_ROOT}/runner/plan-usage.sh` (run it with `bash "<USAGE>" ...`)
+- `GUARD` = `${CLAUDE_PLUGIN_ROOT}/runner/shutdown-guard.js` (run it with `node "<GUARD>" ...`)
 - `DEFAULTS` = `${CLAUDE_PLUGIN_ROOT}/defaults.json`
 - `RUNS` = `.factory/runs/` in the repository root (git-ignored)
 
@@ -20,7 +21,8 @@ Paths used below:
 Ticket numbers (`412-418`, `412 415 417`), parent tickets (`416`, which expand to their open sub-issues),
 `queue` (every open issue with the ready label), or `resume` (continue the last unfinished run), plus
 optional `auto`, `light` or `full` (overrides SETTINGS `mode` for this run), `watch` (open a live watch
-window per step, as if SETTINGS `watch` were true) and engine choices, in any order.
+window per step, as if SETTINGS `watch` were true), `shutdown` (turn the computer off when the run
+ends or gets stuck; see "Shutdown") and engine choices, in any order.
 
 **Modes.** Every ticket is implemented and reviewed (and fixed if the review finds problems). The mode
 decides which tickets also get the test step:
@@ -97,6 +99,16 @@ user's Claude plan). If it prints `"ok":true`, record its `at` as `usage_since` 
 run takes a new snapshot and a new `usage_since`: the report then covers this part of the run) and add
 `· plan 5-hour <five_hour_pct>%, weekly <seven_day_pct>%` to the line below. If it fails, say once
 that plan usage isn't available (an API-only sign-in has none) and leave it out of the final report.
+
+**Shutdown.** Only when the run's options include `shutdown`. Check `node --version` works (else say
+shutdown isn't available without node and go on without it). After the line below, run
+`node "<GUARD>" arm --idle <k>m` and check it prints `"ok":true`, with `<k>` the larger of SETTINGS
+`shutdown_idle_minutes` and the longest `timeout_minutes` plus 30 (a long step plus its suite run). The guard
+is a separate process: it turns the computer off when you call `now` at the end of the run, or by
+itself when nothing under `RUNS` has changed for that long (a hung step, an unanswered prompt, or this
+session out of usage), so a stuck run still ends. Record `shutdown: true` in the state; a resumed run
+with `shutdown` arms it again. Add to the line below:
+`· shutdown when done (or after <k> min with no progress; say "cancel shutdown" to stop it)`.
 
 Tell the user, in one line, the order and the engines, naming any expanded parent
 (e.g. `#416 → 417, 418, 420 · implementer sonnet, reviewer deepseek, tester sonnet · fallback haiku`, or
@@ -197,7 +209,7 @@ The user can see everything a step did, not just its notes, with
   `fallback=` option, else the SETTINGS fallback map) for the rest of the run, tell the user in one line,
   and rerun the step on the fallback. No fallback, or the fallback is out too: stop the run, write the
   state, send a push notification if a push tool is available, and report what finished, with the
-  plan usage line from "End of run". Never fall back
+  plan usage line from "End of run" (and, with `shutdown`, do step 6 of "End of run"). Never fall back
   to `opus` unless the user named it.
 - `rate_limited`: wait `rate_limit_wait_seconds` (a background `sleep`, then continue on its notification)
   and rerun, up to `rate_limit_retries` times; after that treat it as `out_of_usage`.
@@ -455,6 +467,15 @@ Tell the user one line: `#<n> <title>: done (<short commit>), <k> checks for you
      tickets build on earlier ones), each with its number, title, short commit and its numbered
      WHAT TO TEST steps. Say they were reviewed but not play-tested, and that if a step fails the user
      can tell you the ticket and what they saw: you then run a play-test fix (below).
+6. **Shutdown**, when the run's options include `shutdown`: write the final message to
+   `RUNS/report.md` too (the user reads it after the computer is back on), then run
+   `node "<GUARD>" now --reason "factory run finished"` (or `"factory run stopped: <why>"`), then give
+   the final message, ending with one line: `Shutting down in 2 minutes. Say "cancel shutdown" to stop
+   it.` Do this however the run ends, finished or stopped.
+
+**Cancel shutdown.** Whenever the user asks to cancel or stop the shutdown (during the run or after),
+run `node "<GUARD>" cancel` and say it's cancelled. The run itself goes on. On Windows the user can
+also stop a shutdown that is counting down with `shutdown /a`.
 
 ## Play-test fixes
 

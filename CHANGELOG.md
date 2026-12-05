@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.11
+
+Shutdown when done.
+
+- New run option `shutdown`: the computer turns off two minutes after the run ends, finished or
+  stopped. The final report is also saved to `.factory/runs/report.md`.
+- A watchdog (`runner/shutdown-guard.js`) runs as its own process for the whole run, so it still works
+  if the orchestrating session hangs, waits on a prompt or runs out of usage. When nothing under
+  `.factory/runs/` changes for `shutdown_idle_minutes` (default 90), it shuts down by itself.
+- "cancel shutdown" (or `shutdown-guard.js cancel`) stops it; on Windows `shutdown /a` also works
+  during the countdown.
+
 ## 0.1.10
 
 Progress notes, a short live view, and herdr.
