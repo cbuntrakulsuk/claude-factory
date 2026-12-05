@@ -364,7 +364,7 @@ expect "...and a lane pane made for it"  is "$(test -n "$a_impl2" && test "$a_im
 echo "herdr app: the orchestrator moves into the grid"
 rm -rf "$as" "$as.calls" "$repo/.factory/runs/herdr-app.json" "$lanes"
 mkdir -p "$repo/.factory/runs/15" "$repo/.factory/runs/16"
-orch=$(node "$here/fake-herdr-app.js" "$as" do space.new --name main --folder x --argv '["claude"]' | node -pe 'JSON.parse(require("fs").readFileSync(0)).terminal')
+orch=$(node "$here/fake-herdr-app.js" "$as" "do" space.new --name main --folder x --argv '["claude"]' | node -pe 'JSON.parse(require("fs").readFileSync(0)).terminal')
 o_impl=$(ap 15 implement); rc=$?
 expect "opens a pane"                    is "$rc" 0
 expect "a shell kept in its old place"   file_has "$as.calls" 'do pane.split --direction down --pane p'
@@ -383,13 +383,13 @@ expect "moved only once"                 is "$(grep -c 'terminal.park' "$as.call
 # A later run's orchestrator moves in and sends this one back to where it came from.
 main=$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name==="main");console.log(s.id+" "+s.tabs[0].id)' "$as")
 orch1=$orch
-orch=$(node "$here/fake-herdr-app.js" "$as" do space.new --name main2 --folder x --argv '["claude"]' | node -pe 'JSON.parse(require("fs").readFileSync(0)).terminal')
+orch=$(node "$here/fake-herdr-app.js" "$as" "do" space.new --name main2 --folder x --argv '["claude"]' | node -pe 'JSON.parse(require("fs").readFileSync(0)).terminal')
 ap 16 implement >/dev/null
 expect "the earlier one sent back"       file_has "$as.calls" "label $orch1 herdr.space=${main% *} herdr.tab=${main#* }"
 expect "the new one in the grid"         is "$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name.startsWith("factory"));console.log(s.tabs[0].terminals.map(t=>t.terminal).join(","))' "$as")" "$orch,$o_impl_t"
 # The person takes it back to their space: it stays there.
 main2=$(node -e 'const s=require(process.argv[1]).spaces.find(s=>s.name==="main2");console.log(s.id+" "+s.tabs[0].id)' "$as")
-node "$here/fake-herdr-app.js" "$as" do terminal.park --terminal "$orch" >/dev/null
+node "$here/fake-herdr-app.js" "$as" "do" terminal.park --terminal "$orch" >/dev/null
 node "$here/fake-herdr-app.js" "$as" label "$orch" "herdr.space=${main2% *}" "herdr.tab=${main2#* }" >/dev/null
 n=$(grep -c 'terminal.park' "$as.calls")
 ap 16 review-1 >/dev/null
