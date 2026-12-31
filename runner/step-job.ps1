@@ -1,36 +1,55 @@
-# step-job.ps1: hold a factory step's child in a Windows job object, so that it and everything it
-# starts can be ended together, however deep and whatever has exited in between. run-step.sh starts
-# this for each worker and suite on Windows, before the child does any work.
+# step-job.ps1: run a factory step's worker or suite inside a Windows job object, so that it ends
+# together with everything it starts. run-step.sh starts this on Windows; nothing else should.
 #
-# Usage: step-job.ps1 -Child <Windows pid> -Runner <Windows pid of run-step.sh> -Control <path prefix>
-#   <Control>.ready   made here once the child is in the job
-#   <Control>.stop    made by run-step.sh: end the job; removed here when that is done
-#   <Control>.done    made by run-step.sh: the child finished; let go of the job without ending anything
-# If the runner exits without either, the job is ended.
-# Exits 1, with no .ready, when the job can't be set up.
-param([int]$Child, [int]$Runner, [string]$Control)
+# Usage: step-job.ps1 -Bash <bash.exe> -Script <file>
+# It joins the job itself and then starts the script, so the script and all it starts are in the job
+# from their first moment. Windows ends whatever is in the job when this process ends, however it ends.
+#   stdout  one line: "ready" once it is in the job, or "failed: <reason>" (and it exits 1)
+#   stdin   a byte: start the script. Closed: end everything. The runner holds the other end, so it
+#           closes by itself when the runner is gone.
+# Exits with the script's exit code. What the script left running then keeps running.
+param([string]$Bash, [string]$Script)
 $ErrorActionPreference = 'Stop'
 try {
-  # Handles, so a process id that is reused later can't be mistaken for these.
-  $childProcess = [Diagnostics.Process]::GetProcessById($Child)
-  $childHandle = $childProcess.Handle
-  $runnerProcess = $null
-  try { $runnerProcess = [Diagnostics.Process]::GetProcessById($Runner); $null = $runnerProcess.Handle } catch { }
   $api = Add-Type -PassThru -Namespace Factory -Name Job -MemberDefinition @'
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateJobObject(IntPtr security, string name);
-[DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-[DllImport("kernel32.dll")] public static extern bool TerminateJobObject(IntPtr job, uint exitCode);
-'@
-  $job = $api::CreateJobObject([IntPtr]::Zero, $null)
-  if ($job -eq [IntPtr]::Zero -or -not $api::AssignProcessToJobObject($job, $childHandle)) { exit 1 }
-  [IO.File]::WriteAllText("$Control.ready", '')
-} catch { exit 1 }
-
-while ($true) {
-  $runnerGone = $null -eq $runnerProcess -or $runnerProcess.HasExited # before .done, which it makes first
-  if ([IO.File]::Exists("$Control.done")) { break }
-  if ($runnerGone -or [IO.File]::Exists("$Control.stop")) { $null = $api::TerminateJobObject($job, 1); break }
-  Start-Sleep -Milliseconds 100
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr security, string name);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int kind, byte[] info, int size);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+static void Check(bool ok, string call) {
+  if (!ok) throw new Exception(call + " failed: Windows error " + Marshal.GetLastWin32Error());
 }
-Remove-Item -Force -ErrorAction SilentlyContinue "$Control.ready", "$Control.done", "$Control.stop"
-exit 0
+// Whether what is in the job ends when this process does (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
+public static void EndWithUs(IntPtr job, bool yes) {
+  byte[] info = new byte[IntPtr.Size == 8 ? 144 : 112]; // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, kind 9
+  if (yes) info[17] = 0x20; // 0x2000 in LimitFlags, at byte 16
+  Check(SetInformationJobObject(job, 9, info, info.Length), "SetInformationJobObject");
+}
+public static IntPtr Join() {
+  IntPtr job = CreateJobObject(IntPtr.Zero, null);
+  Check(job != IntPtr.Zero, "CreateJobObject");
+  EndWithUs(job, true);
+  Check(AssignProcessToJobObject(job, GetCurrentProcess()), "AssignProcessToJobObject");
+  return job;
+}
+'@
+  $job = $api::Join()
+} catch {
+  [Console]::Out.WriteLine("failed: $($_.Exception.GetBaseException().Message)")
+  exit 1
+}
+[Console]::Out.WriteLine('ready')
+
+$runner = [Console]::OpenStandardInput()
+$byte = New-Object byte[] 1
+if ($runner.Read($byte, 0, 1) -eq 0) { exit 1 }
+$start = New-Object Diagnostics.ProcessStartInfo $Bash, "`"$Script`""
+$start.UseShellExecute = $false
+# Its own stdin: a Git Bash program hangs at startup when it shares the pipe being read here.
+$start.RedirectStandardInput = $true
+$child = [Diagnostics.Process]::Start($start)
+$child.StandardInput.Close()
+$closed = $runner.ReadAsync($byte, 0, 1)
+while (-not $child.WaitForExit(100)) { if ($closed.IsCompleted) { exit 1 } }
+$api::EndWithUs($job, $false)
+exit $child.ExitCode

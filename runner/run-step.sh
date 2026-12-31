@@ -48,7 +48,8 @@
 #
 # Ending this script early, even by force, also ends the worker and everything it started.
 #
-# Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup.
+# Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup (on
+# Windows also when the worker or suite can't be put in a job object: then it isn't started).
 #
 # Environment: FACTORY_USER_DIR (default ~/.claude/factory) holds your own engines/ and config.json.
 # FACTORY_CLAUDE_BIN overrides the claude command (used by the tests). FACTORY_WATCH=1 acts like --watch.
@@ -285,150 +286,179 @@ fi
 started=$SECONDS
 
 # ---------------------------------------------------------------------------------------------
-# Starting a child (the worker or the suite) and ending it with everything it started: when it runs
-# out of time, and when this script is ended early. A signal is handled by the trap; one that arrives
-# while a child is being started waits until the child's id is known. A forced end (kill -9, and any
-# kill from a Windows program) runs no trap, so a background process watches each child and ends it
-# when this script is gone. The child starts that process itself, before its real work, so it never
-# works unwatched. The watcher may take a second or so to notice.
+# Starting a child (the worker or the suite), and ending it with everything it started: when it runs
+# out of time, and when this script ends early, even by force.
 #
-# On Windows the watcher is step-job.ps1, which holds the child in a job object: Windows itself then
-# keeps track of all it starts. Following process ids doesn't do there. Git Bash and Windows each know
-# only some of the parents, native programs take their direct children along when they end and leave
-# the rest without a parent, and ids are reused fast enough to hit a program that isn't ours.
+# On Windows, step-job.ps1 runs the child in a job object and Windows does the rest: when that process
+# ends, so does all it started. It ends when its stdin closes, which happens by itself when this script
+# is gone. If the job can't be set up, the child is not started.
+#
+# Elsewhere, processes are traced by parent and group, and a small watcher that the child starts before
+# its real work does it if this script is killed. An id counts as ours only with the start time we saw.
+# What can still be missed there:
+#   - a program that moved to a group of its own and whose parent ended before we listed it
+#   - an id reused in the instant between a listing and the kill, or within the clock tick it began in
+#     (a second on macOS)
+#   - everything, if the watcher itself is killed too
 # ---------------------------------------------------------------------------------------------
-on_windows=false own_group=""
-if [ -r "/proc/$$/winpid" ] && command -v taskkill >/dev/null 2>&1; then on_windows=true
-else own_group=$(ps -o pgid= -p "$$" | tr -d ' '); fi
+on_windows=false
+if [ -r "/proc/$$/winpid" ]; then on_windows=true; fi
+child_pid="" child_start="" starting=false stop_code="" job_stdin="" job_timeout=30
 
-# list_tree <pid>: sets tree_found to the process, its group and all their descendants that are alive.
-# tree_groups carries the groups found to the next call, to trace those whose parent has ended since.
-# Not used on Windows.
-tree_found=() tree_groups=""
-list_tree() {
-  local out
-  # Z: ended, and only waiting for its parent to notice.
-  out=$(ps -A -o pid= -o ppid= -o pgid= -o stat= | awk -v root="$1" -v own="$own_group" -v seen="$tree_groups" '
-    $4 !~ /^Z/ { ppid[$1] = $2; pgid[$1] = $3 }
-    END {
-      n = split(seen, g, " ")
-      for (i = 1; i <= n; i++) groups[g[i]] = 1
-      groups[root] = 1
-      do {
-        more = 0
-        for (p in ppid) if (!(p in found) && (p == root || pgid[p] in groups || ppid[p] in found)) {
-          found[p] = 1; more = 1
-          if (pgid[p] != own) groups[pgid[p]] = 1
-        }
-      } while (more)
-      for (p in found) printf "%s ", p
-      print ""
-      for (p in groups) printf "%s ", p
-    }')
-  read -ra tree_found <<< "${out%%$'\n'*}"
-  tree_groups=${out#*$'\n'}
-}
-
-# kill_tree <pid>: end a child and everything it started.
-kill_tree() {
-  local pid=$1 signal=TERM round winpid=""
-  if $on_windows; then
-    # The stop file comes first: a child that isn't in its job yet sees it and doesn't start.
-    : > "$job.stop"
-    for round in {1..100}; do
-      if [ ! -f "$job.ready" ] || [ ! -f "$job.stop" ]; then break; fi
-      sleep 0.1
-    done
-    if [ -f "$job.stop" ]; then # no job, or no answer: do what can be done without
-      [ -r "/proc/$pid/winpid" ] && read -r winpid < "/proc/$pid/winpid"
-      [ -n "$winpid" ] && taskkill //F //T //PID "$winpid" >/dev/null 2>&1
-      kill -TERM -- "-$pid" >/dev/null 2>&1
-      sleep 2
-    fi
-    kill -KILL -- "-$pid" >/dev/null 2>&1
-    rm -f "$job.stop"
-    return 0
+# processes: one line for each: id, parent, group, state, start time. Not used on Windows.
+processes() {
+  if [ -r "/proc/$$/stat" ]; then
+    # ps on Linux works out start times from the clock, and can be a second off from call to call.
+    cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\([0-9]*\) (.*) /\1 /p' | awk '{ print $1, $3, $4, $2, $21 }'
+  else
+    LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o stat= -o lstart= | awk '{ print $1, $2, $3, $4, $5 $6 $7 $8 $9 }'
   fi
-  # Listed and ended again until nothing is left: a worker can start something between the two.
-  tree_groups=""
-  for round in 1 2 3 4 5 6; do
-    list_tree "$pid"
-    [ "$round" = 1 ] || [ "${#tree_found[@]}" -gt 0 ] || break
-    [ "${#tree_found[@]}" -eq 0 ] || kill "-$signal" "${tree_found[@]}" >/dev/null 2>&1
-    kill "-$signal" -- "-$pid" >/dev/null 2>&1
+}
+start_of() { processes | awk -v pid="$1" '$1 == pid && $4 !~ /^Z/ { print $5 }'; }
+
+# end_tree <pid> <start time>: end that process and everything it started. TERM first, then KILL,
+# again until nothing of it is left.
+end_tree() {
+  local pid=$1 seen="$1:$2" signal=TERM out targets
+  for _ in 1 2 3 4 5 6; do
+    # Prints what to signal (ids, and -<group> for groups one of them is in), then seen for next time.
+    out=$(processes | awk -v seen="$seen" -v self="$$" '
+      { group[$1] = $3 }
+      $4 !~ /^Z/ { parent[$1] = $2; start[$1] = $5 }
+      END {
+        if (!NR) { print "unknown"; exit }
+        n = split(seen, s, " ")
+        for (i = 1; i <= n; i++) { split(s[i], t, ":"); if (t[1] in start && start[t[1]] == t[2]) ours[t[1]] = 1 }
+        do {
+          more = 0
+          for (p in ours) if (group[p] != group[self]) groups[group[p]] = 1
+          for (p in parent) if (!(p in ours) && (parent[p] in ours || group[p] in groups)) { ours[p] = 1; more = 1 }
+        } while (more)
+        for (p in ours) printf "%s ", p
+        for (g in groups) printf "-%s ", g
+        print ""
+        for (p in ours) printf "%s:%s ", p, start[p]
+      }')
+    read -ra targets <<< "${out%%$'\n'*}"
+    if [ "${targets[0]-}" = unknown ]; then
+      targets=("$pid" "-$pid") # no listing to check against: still end what we started
+    else
+      seen=${out#*$'\n'}
+    fi
+    [ "${#targets[@]}" -gt 0 ] || break
+    kill "-$signal" -- "${targets[@]}" >/dev/null 2>&1
     [ "$signal" = KILL ] || sleep 2 # to end by themselves
     signal=KILL
   done
-  return 0
 }
 
-child_pid="" starting=false stop_code="" children=0 job=""
+# end_child: end the current child and everything it started.
+end_child() {
+  [ -n "$child_pid" ] || return 0
+  if $on_windows; then
+    [ -z "$job_stdin" ] || eval "exec $job_stdin>&-"
+    job_stdin=""
+    wait "$child_pid" 2>/dev/null
+    rm -f "$run_dir/$step.command.sh" "$run_dir/$step.job.txt"
+  else
+    end_tree "$child_pid" "$child_start"
+  fi
+}
+
+child_done() { # once it has been waited for
+  child_pid=""
+  if $on_windows; then rm -f "$run_dir/$step.command.sh" "$run_dir/$step.job.txt"; fi
+}
+
+# A signal that arrives while a child is being started waits until the child is known.
 stop_early() {
   if $starting; then stop_code=${stop_code:-$1}; return; fi
   trap '' INT TERM HUP
-  [ -n "$child_pid" ] && kill_tree "$child_pid"
+  end_child
   exit "$1"
 }
 trap 'stop_early 130' INT
 trap 'stop_early 143' TERM
 trap 'stop_early 129' HUP
 
-# start_child <command...>: run it in the background, in its own process group, and set child_pid.
-# Call child_done once it has been waited for.
+# start_child <setup> <stdin> <stdout> <stderr> <command...>: run the command in the background, in its
+# own process group, after calling the function <setup> there, and set child_pid. An empty <stderr>
+# joins it to stdout. Call child_done once it has been waited for.
 start_child() {
-  children=$((children + 1))
-  job="$run_dir/.$step.$$.$children.job" # step-job.ps1's control files
+  local name ready="" job_stdout="" command_file="$run_dir/$step.command.sh" job_errors="$run_dir/$step.job.txt"
   starting=true
   set -m
-  run_watched "$@" &
-  child_pid=$!
+  if $on_windows; then
+    {
+      # What run_in_job and PowerShell's -ExecutionPolicy set isn't for the child: back to what it was.
+      for name in MSYS2_ENV_CONV_EXCL PSExecutionPolicyPreference; do
+        if [ -n "${!name+x}" ]; then printf 'export %s=%q\n' "$name" "${!name}"; else printf 'unset %s\n' "$name"; fi
+      done
+      printf 'exec'
+      printf ' %q' "${@:5}"
+      printf ' < %q > %q' "$2" "$3"
+      if [ -n "$4" ]; then printf ' 2> %q\n' "$4"; else printf ' 2>&1\n'; fi
+    } > "$command_file"
+    # Not `coproc { ...; }`, which Bash 3.2 can't read.
+    coproc run_in_job "$1" "$command_file" 2> "$job_errors"
+    child_pid=$! job_stdout=${COPROC[0]-} job_stdin=${COPROC[1]-}
+  else
+    run_watched "$@" &
+    child_pid=$!
+    child_start=$(start_of "$child_pid")
+  fi
   set +m
+  if $on_windows; then
+    [ -z "$job_stdout" ] || read -r -t "$job_timeout" -u "$job_stdout" ready 2>/dev/null
+    ready=${ready%$'\r'}
+    if [ "$ready" != ready ]; then
+      ready=${ready#failed: }
+      [ -n "$ready" ] || ready=$(tr -s '\r\n ' ' ' < "$job_errors" | cut -c1-300)
+      end_child
+      die "the ${step} step was stopped: its $([ "$1" = worker_env ] && echo worker || echo test suite) can't run without a Windows job object (${ready:-step-job.ps1 did not answer within ${job_timeout}s})"
+    fi
+  fi
   starting=false
   [ -z "$stop_code" ] || stop_early "$stop_code"
-}
-child_done() {
-  child_pid=""
-  if [ -f "$job.ready" ]; then : > "$job.done"; fi
+  if $on_windows; then
+    trap '' PIPE # if the job ended just now, waiting for it tells
+    printf 'g' >&"$job_stdin"
+    trap - PIPE
+  fi
 }
 
-run_watched() { # in the child
+run_in_job() { # <setup> <command file>, in the child, on Windows
+  "$1"
+  # Git Bash rewrites variables that look like paths for a native program; the child is to get them as
+  # they are.
+  export MSYS2_ENV_CONV_EXCL='*'
+  exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script_dir/step-job.ps1" \
+    -Bash "$(cygpath -w "$BASH")" -Script "$2"
+}
+
+run_watched() { # as start_child, in the child, elsewhere
   # Bash 3.2 has no BASHPID; there, a shell started from here reports its parent.
-  local self=${BASHPID:-} winpid runner_winpid
+  local self=${BASHPID:-} self_start runner_start
   # shellcheck disable=SC2016
   [ -n "$self" ] || self=$(exec sh -c 'echo "$PPID"')
-  # Either watcher is started through a subshell that exits at once, in a group of its own, so killing
-  # this script's group or Windows process tree doesn't take it along.
-  if $on_windows; then
-    read -r winpid < "/proc/$self/winpid"
-    { read -r runner_winpid < "/proc/$$/winpid"; } 2>/dev/null || exit 1
-    set -m
-    # From /, so it never keeps a worktree from being removed.
-    ( (
-      cd / || exit
-      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script_dir/step-job.ps1" \
-        -Child "$winpid" -Runner "$runner_winpid" -Control "$job" || : > "$job.failed"
-    ) & ) > /dev/null 2>&1 < /dev/null &
-    wait "$!"
-    set +m
-    for _ in {1..300}; do
-      if [ -f "$job.ready" ] || [ -f "$job.failed" ] || [ -f "$job.stop" ]; then break; fi
-      sleep 0.1
+  self_start=$(start_of "$self") runner_start=$(start_of "$$")
+  if [ -z "$self_start" ] || [ -z "$runner_start" ]; then
+    printf 'run-step: not started: this script has ended, or processes cannot be listed\n' > "${4:-$3}"
+    exit 1
+  fi
+  # Started through a subshell that exits at once, in a group of its own, so killing this script's
+  # group doesn't take the watcher along.
+  set -m
+  ( (
+    while [ "$(start_of "$self")" = "$self_start" ]; do
+      [ "$(start_of "$$")" = "$runner_start" ] || { end_tree "$self" "$self_start"; break; }
+      sleep 1
     done
-  fi
-  if [ ! -f "$job.ready" ]; then
-    set -m
-    ( (
-      while kill -0 "$self"; do
-        kill -0 "$$" || { kill_tree "$self"; break; }
-        sleep 1
-      done
-    ) & ) > /dev/null 2>&1 < /dev/null &
-    wait "$!"
-    set +m
-  fi
-  rm -f "$job.failed"
-  if [ -f "$job.stop" ] || ! kill -0 "$$" 2>/dev/null; then exit 1; fi
-  "$@"
+  ) & ) > /dev/null 2>&1 < /dev/null &
+  wait "$!"
+  set +m
+  "$1"
+  if [ -n "$4" ]; then exec "${@:5}" < "$2" > "$3" 2> "$4"; else exec "${@:5}" < "$2" > "$3" 2>&1; fi
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -455,12 +485,12 @@ run_suite() {
     body="$run_dir/$step.automated.tmp"
     # Watched like the step itself, not with `timeout`: macOS has none, and on Windows it can be
     # timeout.exe, which only sleeps.
-    start_child bash -c "$cmd" > "$body" 2>&1 < /dev/null
+    start_child true /dev/null "$body" "" bash -c "$cmd"
     pid=$child_pid
     while kill -0 "$pid" 2>/dev/null; do
       if [ "$SECONDS" -ge "$deadline" ]; then
         suite_timed_out=true
-        kill_tree "$pid"
+        end_child
         break
       fi
       sleep 1
@@ -531,7 +561,7 @@ args=(-p --output-format stream-json --verbose
 # endpoint, key and account. Clear them for the child only, keeping CLAUDE_CONFIG_DIR (where the
 # CLI's own sign-in lives) and anything the engine lists in FACTORY_KEEP_ENV.
 # ---------------------------------------------------------------------------------------------
-launch() {
+worker_env() {
   local keep=" CLAUDE_CONFIG_DIR $f_keep " name i
   while IFS= read -r name; do
     case "$keep" in *" $name "*) ;; *) unset "$name" ;; esac
@@ -539,17 +569,17 @@ launch() {
             grep -E '^(CLAUDE|ANTHROPIC)|^USE_(LOCAL|STAGING)_OAUTH$')
   for i in ${eng_keys[@]+"${!eng_keys[@]}"}; do export "${eng_keys[$i]}=${eng_vals[$i]}"; done
   [ -n "$token" ] && export "$f_key_target=$token"
-  exec "$claude_bin" "${args[@]}" < "$prompt_file" > "$log" 2> "$err"
+  return 0
 }
 
-start_child launch
+start_child worker_env "$prompt_file" "$log" "$err" "$claude_bin" "${args[@]}"
 pid=$child_pid
 timed_out=false
 while kill -0 "$pid" 2>/dev/null; do
   if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
     timed_out=true
     printf 'run-step: timed out after %ss; stopping the step\n' "$timeout_s" >> "$err"
-    kill_tree "$pid"
+    end_child
     break
   fi
   sleep 2

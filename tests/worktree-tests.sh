@@ -54,8 +54,8 @@ echo "A step in a worktree keeps its files in the main folder"
 sha=$(git -C "$tree" rev-parse HEAD)
 counter="$tmp/suite-count"
 : > "$counter"
-suite="echo run >> '$counter'; echo '3 passed'; pwd"
-FAKE_RATE="0.40:1000:0.20:9000" step_in "$tree" 12 --step test-1 --role test --engine local --pretest "$suite"
+suite="echo run >> '$counter'; echo '3 passed'; pwd; echo \"env \$A_PATH \${PSExecutionPolicyPreference-unset}\""
+A_PATH=/keep/me FAKE_RATE="0.40:1000:0.20:9000" step_in "$tree" 12 --step test-1 --role test --engine local --pretest "$suite"
 expect "exits 0"                         is "$rc" 0
 for f in prompt.md jsonl stderr.txt result.json summary.json automated.txt; do
   expect "test-1.$f is there"            [ -f "$runs/12/test-1.$f" ]
@@ -64,6 +64,7 @@ expect "suite result is there"           file_has "$runs/suite/$sha.txt" '3 pass
 expect "no unfinished suite file left"   is "$(find "$runs/suite" -type f | wc -l | tr -d ' ')" 1
 expect "usage sample is there"           file_has "$runs/usage.log" '12/test-1'
 expect "suite ran in the worktree"       file_has "$runs/suite/$sha.txt" 'worktrees/12'
+expect "suite gets the environment as is" file_has "$runs/suite/$sha.txt" 'env /keep/me unset'
 expect "worktree has no runs folder"     [ ! -e "$tree/.factory/runs" ]
 expect "worktree is clean"               is "$(git -C "$tree" status --short --untracked-files=all)" ""
 expect "summary names the full paths"    has "$out" "\"result_file\":\"$runs/12/test-1.result.json\""
@@ -136,18 +137,19 @@ start_case suite --step test-11 --role test --engine sonnet \
 # A copy of the runner that waits 3 s between starting the worker and knowing its id, to end it there.
 mkdir -p "$tmp/slow"
 cp -R "$here/../runner" "$here/../roles" "$here/../engines" "$tmp/slow/"
-awk '{ print } /^  run_watched "\$@" &$/ { print "  : > \"$FAKE_OUT/starting\"; sleep 3" }' "$runner" > "$tmp/slow/runner/run-step.sh"
+awk '{ print } /^ *(run_watched "\$@" &|coproc run_in_job .*)$/ { print "  : > \"$FAKE_OUT/starting\"; sleep 3" }' "$runner" > "$tmp/slow/runner/run-step.sh"
 expect "the slow copy has its wait"      file_has "$tmp/slow/runner/run-step.sh" 'FAKE_OUT/starting'
 case_runner="$tmp/slow/runner/run-step.sh"
 FAKE_MODE=tree start_case start-term --step fix-16 --role fix --engine sonnet
 FAKE_MODE=tree start_case start-kill --step fix-17 --role fix --engine sonnet
 case_runner=""
 FAKE_MODE=busy start_case busy --step fix-18 --role fix --engine sonnet
-cases="term kill timeout start-term busy"
+cases="term kill timeout busy"
 if [ -r "/proc/$$/winpid" ]; then
   FAKE_MODE=tree start_case windows --step fix-14 --role fix --engine sonnet
   FAKE_MODE=tree start_case windows-tree --step fix-15 --role fix --engine sonnet
-  cases="$cases windows windows-tree"
+  FAKE_MODE=tree start_case job-killed --step fix-19 --role fix --engine sonnet
+  cases="$cases windows windows-tree job-killed"
 fi
 # These three are ended while they are starting things, before the others are waited for.
 i=0; while [ ! -f "$tmp/start-term/starting" ] || [ ! -f "$tmp/start-kill/starting" ]; do
@@ -170,6 +172,11 @@ if [ -r "/proc/$$/winpid" ]; then
   # From a native program, as the ticket runner will: Windows has no signals, so no trap runs.
   node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[7]}/winpid")"
   taskkill //F //T //PID "$(cat "/proc/${runner_pids[8]}/winpid")" > /dev/null 2>&1
+  # The process that holds the job: the one PowerShell this runner started.
+  for d in /proc/[0-9]*; do
+    [ "$(cat "$d/ppid")" = "${runner_pids[9]}" ] && grep -qa step-job.ps1 "$d/cmdline" &&
+      taskkill //F //PID "$(cat "$d/winpid")" > /dev/null
+  done
 fi
 wait "${runner_pids[0]}"; rc=$?
 wait
@@ -185,11 +192,37 @@ out="$after"
 for c in $cases; do for b in $beats; do expect "$c: $b ended" stopped "$c" "$b"; done; done
 expect "suite: its shell ended"          stopped suite beat-worker
 expect "suite: its program ended"        stopped suite beat-child
-# This worker may have been ended before it did anything, so having run isn't asked for.
+# These workers may have been ended before they did anything, so having run isn't asked for.
 quiet() { [ "$(printf '%s\n' "$before" | grep "^$1/")" = "$(printf '%s\n' "$after" | grep "^$1/")" ]; }
+expect "start-term: nothing left running" quiet start-term
 expect "start-kill: nothing left running" quiet start-kill
-expect "no control files left"           is "$(find "$runs" -name '*.job.*')" ""
 expect "the timeout is reported"         file_has "$tmp/timeout/stdout.txt" '"status":"timed_out"'
+
+if [ -r "/proc/$$/winpid" ]; then
+  echo "Without a Windows job object the step stops with an error"
+  no_job() { # no_job <name> <sed script for step-job.ps1> <arguments...>
+    mkdir -p "$tmp/$1"
+    cp -R "$here/../runner" "$here/../roles" "$here/../engines" "$tmp/$1/"
+    sed -i "$2" "$tmp/$1/runner/step-job.ps1"
+    sed -i 's/ job_timeout=30$/ job_timeout=3/' "$tmp/$1/runner/run-step.sh"
+    out=$(cd "$tree" && FAKE_OUT="$tmp/$1" FAKE_COMMIT=1 bash "$tmp/$1/runner/run-step.sh" --ticket 12 --engine sonnet \
+      --task "$tmp/task.md" --runs-dir "$runs" "${@:3}" 2>"$tmp/stderr.txt"); rc=$?
+  }
+  no_job job-fails 's/(job, GetCurrentProcess())/(job, IntPtr.Zero)/' --step fix-20 --role fix
+  expect "job refused: exits 2"          is "$rc" 2
+  expect "...says why"                   file_has "$tmp/stderr.txt" 'AssignProcessToJobObject failed: Windows error 6'
+  expect "...the worker never started"   [ ! -e "$tmp/job-fails/args.txt" ]
+  no_job job-slow 's/^.ErrorActionPreference.*/Start-Sleep 8/' --step fix-21 --role fix
+  expect "no answer in time: exits 2"    is "$rc" 2
+  expect "...says why"                   file_has "$tmp/stderr.txt" 'did not answer within 3s'
+  no_job job-broken '1s/^/syntax error (\n/' --step test-22 --role test --pretest "touch '$tmp/job-broken/suite-ran'"
+  expect "script broken: exits 2"        is "$rc" 2
+  expect "...names the test suite"       file_has "$tmp/stderr.txt" 'its test suite can'
+  expect "...and what PowerShell said"   file_has "$tmp/stderr.txt" 'step-job.ps1:'
+  expect "...which never started"        [ ! -e "$tmp/job-broken/suite-ran" ]
+  sleep 6 # past the slow one's wake-up
+  expect "a late job starts nothing"     [ ! -e "$tmp/job-slow/args.txt" ]
+fi
 
 printf '\n%s worktree tests passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
