@@ -77,7 +77,7 @@ expect "its key command runs there"      file_has "$tmp/out/env.txt" 'main-key'
 out=$(cd "$tree" && bash "$runner" --check --engine local --runs-dir "$runs" 2>"$tmp/stderr.txt")
 expect "--check finds it as well"        has "$out" '"usable":true'
 
-echo "The worker may use its run folder, and no other folder outside the worktree"
+echo "The file tools are limited to the worktree and the run folder"
 expect "prompt names the folder"         grep -qxF "    $runs/12" "$tmp/out/stdin.txt"
 expect "prompt names the suite output"   file_has "$tmp/out/stdin.txt" "$runs/12/test-1.automated.txt"
 expect "folder passed to claude"         grep -qxF "$runs/12" "$tmp/out/args.txt"
@@ -117,13 +117,13 @@ echo "Ending the runner early ends the worker and everything it started"
 # Each case starts a step, ends its runner in one way, and all are checked together at the end.
 size() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
 wait_for() { local i=0; while [ ! -s "$1" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done; }
-beats="beat-child beat-script beat-native beat-nested"
+beats="beat-worker beat-child beat-script beat-native beat-nested"
 commit "$tree" "no suite result here yet"
 runner_pids=()
 start_case() { # start_case <name> <arguments...>: its files go to $tmp/<name>/; adds to runner_pids
   local name=$1; shift
   mkdir -p "$tmp/$name"
-  (cd "$tree" && FAKE_OUT="$tmp/$name" exec bash "$runner" --ticket 12 --task "$tmp/task.md" \
+  (cd "$tree" && FAKE_OUT="$tmp/$name" exec bash "${case_runner:-$runner}" --ticket 12 --task "$tmp/task.md" \
     --runs-dir "$runs" "$@" > "$tmp/$name/stdout.txt" 2>&1) &
   runner_pids+=("$!")
 }
@@ -131,13 +131,34 @@ FAKE_MODE=tree start_case term --step fix-11 --role fix --engine sonnet
 FAKE_MODE=tree start_case kill --step fix-12 --role fix --engine sonnet
 FAKE_MODE=tree start_case timeout --step fix-13 --role fix --engine sonnet --timeout 12s
 start_case suite --step test-11 --role test --engine sonnet \
-  --pretest "echo not kept; node '$here/fake-tree.js' '$tmp/suite/beat-child'; true"
-cases="term kill timeout"
+  --pretest "node '$here/fake-tree.js' '$tmp/suite/beat-child' &
+    for _ in \$(seq 1 300); do printf . >> '$tmp/suite/beat-worker'; sleep 0.2; done"
+# A copy of the runner that waits 3 s between starting the worker and knowing its id, to end it there.
+mkdir -p "$tmp/slow"
+cp -R "$here/../runner" "$here/../roles" "$here/../engines" "$tmp/slow/"
+awk '{ print } /^  run_watched "\$@" &$/ { print "  : > \"$FAKE_OUT/starting\"; sleep 3" }' "$runner" > "$tmp/slow/runner/run-step.sh"
+expect "the slow copy has its wait"      file_has "$tmp/slow/runner/run-step.sh" 'FAKE_OUT/starting'
+case_runner="$tmp/slow/runner/run-step.sh"
+FAKE_MODE=tree start_case start-term --step fix-16 --role fix --engine sonnet
+FAKE_MODE=tree start_case start-kill --step fix-17 --role fix --engine sonnet
+case_runner=""
+cases="term kill timeout start-term"
 if [ -r "/proc/$$/winpid" ]; then
   FAKE_MODE=tree start_case windows --step fix-14 --role fix --engine sonnet
   FAKE_MODE=tree start_case windows-tree --step fix-15 --role fix --engine sonnet
   cases="$cases windows windows-tree"
 fi
+# These two are ended as soon as they are in that gap, before the others are waited for.
+i=0; while [ ! -f "$tmp/start-term/starting" ] || [ ! -f "$tmp/start-kill/starting" ]; do
+  sleep 0.1; i=$((i + 1)); [ "$i" -lt 200 ] || break
+done
+{ # bash reports each killed job on stderr
+kill -TERM "${runner_pids[4]}"
+kill -KILL "${runner_pids[5]}"
+wait "${runner_pids[4]}"; start_rc=$?
+wait "${runner_pids[5]}"
+} 2>/dev/null
+expect "stopped while starting: exits 143" is "$start_rc" 143
 for c in $cases; do for b in $beats; do wait_for "$tmp/$c/$b"; done; done
 wait_for "$tmp/suite/beat-child"
 { # bash reports each killed job on stderr
@@ -145,8 +166,8 @@ kill -TERM "${runner_pids[0]}"
 kill -KILL "${runner_pids[1]}" "${runner_pids[3]}"
 if [ -r "/proc/$$/winpid" ]; then
   # From a native program, as the ticket runner will: Windows has no signals, so no trap runs.
-  node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[4]}/winpid")"
-  taskkill //F //T //PID "$(cat "/proc/${runner_pids[5]}/winpid")" > /dev/null 2>&1
+  node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[6]}/winpid")"
+  taskkill //F //T //PID "$(cat "/proc/${runner_pids[7]}/winpid")" > /dev/null 2>&1
 fi
 wait "${runner_pids[0]}"; rc=$?
 wait
@@ -160,7 +181,11 @@ stopped() { # stopped <case> <beat>: it ran, and no longer does
   [ -s "$tmp/$1/$2" ] && [ "$was" = "$(printf '%s\n' "$after" | grep "^$1/$2=")" ]; }
 out="$after"
 for c in $cases; do for b in $beats; do expect "$c: $b ended" stopped "$c" "$b"; done; done
+expect "suite: its shell ended"          stopped suite beat-worker
 expect "suite: its program ended"        stopped suite beat-child
+# This worker may have been ended before it did anything, so having run isn't asked for.
+quiet() { [ "$(printf '%s\n' "$before" | grep "^$1/")" = "$(printf '%s\n' "$after" | grep "^$1/")" ]; }
+expect "start-kill: nothing left running" quiet start-kill
 expect "the timeout is reported"         file_has "$tmp/timeout/stdout.txt" '"status":"timed_out"'
 
 printf '\n%s worktree tests passed, %s failed\n' "$pass" "$fail"

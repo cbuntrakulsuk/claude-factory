@@ -28,9 +28,10 @@
 #   --suite-timeout <t>   wall-clock limit for that run, like --timeout (default 15m)
 #   --runs-dir <dir>      the main folder's .factory/runs, for a step in a git worktree (run this script
 #                         from inside the worktree). Everything listed below goes there, project.md and
-#                         engines are read from the .factory/ it is in, and the worker may use its
-#                         <ticket>/ folder and nothing else outside the worktree. The summary's paths
-#                         are then absolute. Default: .factory/runs in the repository the step runs in
+#                         engines are read from the .factory/ it is in, and the worker's file tools
+#                         are limited to the worktree and its <ticket>/ folder there (its Bash commands
+#                         are not a security boundary). The summary's paths are then absolute.
+#                         Default: .factory/runs in the repository the step runs in
 #   --watch               open a terminal window that shows the step live, as readable text
 #                         (its thinking, messages, tool calls and results); see watch-step.sh
 #
@@ -246,7 +247,11 @@ case "$role" in
 esac
 if [ -n "$runs_arg" ]; then
   # A bare Read or Edit rule allows any path, the main folder included. Without them the permission
-  # mode decides: files in the worktree and in the --add-dir folder (see args below), and no others.
+  # mode limits the file tools to the worktree and the --add-dir folder (see args below).
+  # This keeps a worker from straying; it is not a security boundary, because the Bash rules aren't
+  # one. Claude Code refuses `cat` or `grep` on a path outside those folders, but not every option
+  # that takes a path: `git blame --contents <file>` reads and `git diff --output=<file>` writes
+  # anywhere.
   scoped=()
   for rule in "${allowed[@]}"; do
     case "$rule" in Read|Glob|Grep|Edit|Write|NotebookEdit) ;; *) scoped+=("$rule") ;; esac
@@ -341,12 +346,16 @@ kill_tree() {
   return 0
 }
 
-# If this script is ended early, what it started ends too. A signal is handled by the trap. A forced
-# end (kill -9, and any kill from a Windows program) runs no trap, so a small background process
-# watches for it. That one is started through a subshell that exits at once, in a group of its own,
-# so that killing this script's group or Windows process tree doesn't take it along.
-child_pid=""
+# If this script is ended early, what it started ends too. A signal is handled by the trap; one that
+# arrives while a child is being started waits until the child's id is known. A forced end (kill -9,
+# and any kill from a Windows program) runs no trap, so each child is watched by a small background
+# process that ends it when this script is gone. The child starts that process itself, before its real
+# work, so it never works unwatched, whenever this script is killed.
+# What is left: the watcher looks once a second, so a child can outlive a forced end by a few seconds,
+# and a program started in the moment between kill_tree's listing and its kill can be missed.
+child_pid="" starting=false stop_code=""
 stop_early() {
+  if $starting; then stop_code=${stop_code:-$1}; return; fi
   trap '' INT TERM HUP
   [ -n "$child_pid" ] && kill_tree "$child_pid"
   exit "$1"
@@ -354,16 +363,37 @@ stop_early() {
 trap 'stop_early 130' INT
 trap 'stop_early 143' TERM
 trap 'stop_early 129' HUP
-guard_child() {
-  child_pid=$1
+
+# start_child <command...>: run it in the background, in its own process group so a timeout can stop
+# all of it, and set child_pid.
+start_child() {
+  starting=true
+  set -m
+  run_watched "$@" &
+  child_pid=$!
+  set +m
+  starting=false
+  [ -z "$stop_code" ] || stop_early "$stop_code"
+}
+
+run_watched() { # in the child
+  # Bash 3.2 has no BASHPID; there, a shell started from here reports its parent.
+  local self=${BASHPID:-}
+  # shellcheck disable=SC2016
+  [ -n "$self" ] || self=$(exec sh -c 'echo "$PPID"')
+  # The watcher is started through a subshell that exits at once, in a group of its own, so killing
+  # this script's group or Windows process tree doesn't take it along.
   set -m
   ( (
-    while kill -0 "$child_pid"; do
-      kill -0 "$$" || { kill_tree "$child_pid"; break; }
+    while kill -0 "$self"; do
+      kill -0 "$$" || { kill_tree "$self"; break; }
       sleep 1
     done
   ) & ) > /dev/null 2>&1 < /dev/null &
+  wait "$!"
   set +m
+  kill -0 "$$" 2>/dev/null || exit 1
+  "$@"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -390,11 +420,8 @@ run_suite() {
     body="$run_dir/$step.automated.tmp"
     # Watched like the step itself, not with `timeout`: macOS has none, and on Windows it can be
     # timeout.exe, which only sleeps.
-    set -m
-    bash -c "$cmd" > "$body" 2>&1 < /dev/null &
-    pid=$!
-    set +m
-    guard_child "$pid"
+    start_child bash -c "$cmd" > "$body" 2>&1 < /dev/null
+    pid=$child_pid
     while kill -0 "$pid" 2>/dev/null; do
       if [ "$SECONDS" -ge "$deadline" ]; then
         suite_timed_out=true
@@ -480,11 +507,8 @@ launch() {
   exec "$claude_bin" "${args[@]}" < "$prompt_file" > "$log" 2> "$err"
 }
 
-set -m          # give the step its own process group, so a timeout can stop all of it
-launch &
-pid=$!
-set +m
-guard_child "$pid"
+start_child launch
+pid=$child_pid
 timed_out=false
 while kill -0 "$pid" 2>/dev/null; do
   if [ $((SECONDS - started)) -ge "$timeout_s" ]; then

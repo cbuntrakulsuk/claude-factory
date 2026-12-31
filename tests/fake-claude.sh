@@ -53,6 +53,7 @@ case "${FAKE_MODE:-success}" in
     bash "$out/script.sh" "$here/fake-tree.js" "$out/beat-script" &
     node "$here/fake-tree.js" "$out/beat-native" bash -c 'bash "$1" "$2" "$3"; true' _ \
       "$out/script.sh" "$here/fake-tree.js" "$out/beat-nested" &
-    sleep 60 ;;
+    # The worker itself, so a test can see whether it still runs too.
+    for _ in $(seq 1 300); do printf . >> "$out/beat-worker"; sleep 0.2; done ;;
 esac
 exit 0

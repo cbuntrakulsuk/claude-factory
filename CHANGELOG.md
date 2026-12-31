@@ -3,8 +3,8 @@
 ## Unreleased
 
 - `run-step.sh --runs-dir <dir>`: run a step in a git worktree and keep its run files in the main
-  folder's `.factory/runs`. Settings are read from the main folder too, and the worker may use its
-  ticket's run folder but no other folder outside the worktree.
+  folder's `.factory/runs`. Settings are read from the main folder too. The worker's file tools are
+  limited to the worktree and its ticket's run folder; its Bash commands are not a security boundary.
 - Ending `run-step.sh` early, even by force, now ends the worker and everything it started. On
   Windows this and a timeout also reach programs that were missed before, such as a dev server
   started with `npm run`.
