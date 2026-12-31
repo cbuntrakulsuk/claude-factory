@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `run-step.sh --runs-dir <dir>`: run a step in a git worktree and keep its run files in the main
+  folder's `.factory/runs`. Settings are read from the main folder too, and the worker may use its
+  ticket's run folder but no other folder outside the worktree.
+- Ending `run-step.sh` early, even by force, now ends the worker and everything it started. On
+  Windows this and a timeout also reach programs that were missed before, such as a dev server
+  started with `npm run`.
+- A suite result kept for a commit is put in place whole, so another step never reads half of one.
+
 ## 0.1.13
 
 Step status in the herdr app, clean panes, and the orchestrator beside its steps.

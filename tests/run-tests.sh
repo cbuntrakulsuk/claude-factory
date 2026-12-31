@@ -15,6 +15,10 @@ export FACTORY_CLAUDE_BIN="$here/fake-claude.sh" FACTORY_USER_DIR="$tmp/user" FA
 chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
+# The worktree tests have their own scratch folder, so they run beside these. Their output is at the end.
+bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1 &
+worktree_pid=$!
+
 pass=0 fail=0
 expect() { # expect <description> <command...>
   local name=$1; shift
@@ -455,6 +459,13 @@ expect "cancelled: no shutdown"          [ ! -f "$gruns/shut.txt" ]
 out=$(g arm --idle 1h --grace 3s); out=$(g now); sleep 1; out=$(g cancel); sleep 3
 expect "cancel during the grace period"  [ ! -f "$gruns/shut.txt" ]
 expect "state says cancelled"            has "$(gstate)" 'cancelled|'
+
+wait "$worktree_pid"; rc=$?
+printf '\n'
+cat "$tmp/worktree-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/worktree-tests.txt")
+expect "the worktree tests all pass"     is "$rc" 0
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

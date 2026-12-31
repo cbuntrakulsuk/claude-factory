@@ -1,4 +1,5 @@
 # Test scratch output
 tests/.tmp/
+tests/.tmp-worktree/
 # Factory run output, if you dogfood the factory on this repo
 .factory/runs/

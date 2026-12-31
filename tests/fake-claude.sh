@@ -43,5 +43,16 @@ case "${FAKE_MODE:-success}" in
     sleep 611 &
     if command -v cmd.exe >/dev/null 2>&1; then ping -n 611 127.0.0.1 >/dev/null 2>&1 & fi
     sleep 600 ;;
+  tree)
+    # Native programs (node) at each place a worker's can be: its own child, behind a script, and
+    # behind a script that a native program's shell runs, as `npm run dev` is under claude.exe.
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    # shellcheck disable=SC2016
+    printf 'node "$1" "$2"\ntrue\n' > "$out/script.sh"
+    node "$here/fake-tree.js" "$out/beat-child" &
+    bash "$out/script.sh" "$here/fake-tree.js" "$out/beat-script" &
+    node "$here/fake-tree.js" "$out/beat-native" bash -c 'bash "$1" "$2" "$3"; true' _ \
+      "$out/script.sh" "$here/fake-tree.js" "$out/beat-nested" &
+    sleep 60 ;;
 esac
 exit 0

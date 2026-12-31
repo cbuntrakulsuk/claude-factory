@@ -26,10 +26,15 @@
 #                         result is reused by later steps at the same commit, and is the next step's
 #                         baseline (what already failed before it).
 #   --suite-timeout <t>   wall-clock limit for that run, like --timeout (default 15m)
+#   --runs-dir <dir>      the main folder's .factory/runs, for a step in a git worktree (run this script
+#                         from inside the worktree). Everything listed below goes there, project.md and
+#                         engines are read from the .factory/ it is in, and the worker may use its
+#                         <ticket>/ folder and nothing else outside the worktree. The summary's paths
+#                         are then absolute. Default: .factory/runs in the repository the step runs in
 #   --watch               open a terminal window that shows the step live, as readable text
 #                         (its thinking, messages, tool calls and results); see watch-step.sh
 #
-# Writes, under .factory/runs/<ticket>/:
+# Writes, under .factory/runs/<ticket>/ (or <runs-dir>/<ticket>/):
 #   <step>.prompt.md     the full prompt that was sent
 #   <step>.jsonl         the live event stream (watch it with watch-step.sh <ticket> <step>)
 #   <step>.stderr.txt    claude's stderr
@@ -37,8 +42,10 @@
 #   <step>.summary.json  the one-line summary this script prints last
 #   usage.log            plan usage samples from the step's log (see plan-usage.sh)
 #   <step>.automated.txt with --pretest or --suite: the test command's output (first line: its exit code)
-# and, under .factory/runs/suite/:
+# and, under .factory/runs/suite/ (or <runs-dir>/suite/):
 #   <sha>.txt            the same, kept per commit so a later step can reuse it or compare against it
+#
+# Ending this script early, even by force, also ends the worker and everything it started.
 #
 # Exit codes: 0 the step succeeded, 1 the step failed (the summary says how), 2 bad usage or setup.
 #
@@ -56,7 +63,7 @@ plugin_root=$(cd "$script_dir/.." && pwd)
 user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
 claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
 
-ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_timeout=15m check=false watch=false
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_timeout=15m runs_arg="" check=false watch=false
 allow=()
 
 while [ "$#" -gt 0 ]; do
@@ -74,6 +81,7 @@ while [ "$#" -gt 0 ]; do
     --pretest)    need_arg "$@"; pretest=$2; shift 2 ;;
     --suite)      need_arg "$@"; suite=$2; shift 2 ;;
     --suite-timeout) need_arg "$@"; suite_timeout=$2; shift 2 ;;
+    --runs-dir)   need_arg "$@"; runs_arg=$2; shift 2 ;;
     --check)      check=true; shift ;;
     --watch)      watch=true; shift ;;
     -h|--help)    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -85,13 +93,30 @@ done
 [[ "$engine" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad engine name: $engine"
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
+
+# main_root holds the .factory/ that settings are read from and run files go to: this repository, or
+# with --runs-dir the main folder while the step works in a worktree. runs_shown is the runs folder as
+# prompts and the summary name it.
+main_root=$root runs_shown=.factory/runs
+if [ -n "$runs_arg" ]; then
+  # A Node caller on Windows passes backslashes; everything here, the worker included, takes D:/a/b.
+  command -v cygpath >/dev/null 2>&1 && runs_arg=${runs_arg//\\//}
+  # The folder itself may not exist yet, but the .factory/ it goes in must.
+  main_root=$(cd "$(dirname "$runs_arg")" 2>/dev/null && { pwd -W 2>/dev/null || pwd -P; }) ||
+    die "--runs-dir: no such folder: $(dirname "$runs_arg")"
+  case "$main_root/$(basename "$runs_arg")" in */.factory/runs) ;; *)
+    die "--runs-dir must be a project's .factory/runs folder" ;; esac
+  main_root=${main_root%/.factory}
+  runs_shown="$main_root/.factory/runs"
+fi
+runs_root="$main_root/.factory/runs"
 cd "$root" || die "cannot enter $root"
 
 # ---------------------------------------------------------------------------------------------
 # Engine: the first <engine>.env found in the project, then your user folder, then the plugin.
 # ---------------------------------------------------------------------------------------------
 engine_file=""
-for dir in "$root/.factory/engines" "$user_dir/engines" "$plugin_root/engines"; do
+for dir in "$main_root/.factory/engines" "$user_dir/engines" "$plugin_root/engines"; do
   if [ -f "$dir/$engine.env" ]; then engine_file="$dir/$engine.env"; break; fi
 done
 [ -n "$engine_file" ] || die "engine '$engine' not found. Looked for $engine.env in .factory/engines/, $user_dir/engines/ and the plugin's engines/. Copy one from the plugin's engines/examples/."
@@ -131,7 +156,7 @@ case "$f_key_target" in ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY) ;; *)
 # The key is read now, before the inherited environment is cleared below.
 token="" key_status="none" key_problem=""
 if [ -n "$f_key_cmd" ]; then
-  if token=$(bash -c "$f_key_cmd" 2>/dev/null); then
+  if token=$(cd "$main_root" && bash -c "$f_key_cmd" 2>/dev/null); then
     token=$(printf '%s' "$token" | tr -d '\r\n')
   else
     token=""
@@ -219,16 +244,25 @@ case "$role" in
     denied=("${deny_always[@]}" "${no_write[@]}")
     mode=default ;;
 esac
+if [ -n "$runs_arg" ]; then
+  # A bare Read or Edit rule allows any path, the main folder included. Without them the permission
+  # mode decides: files in the worktree and in the --add-dir folder (see args below), and no others.
+  scoped=()
+  for rule in "${allowed[@]}"; do
+    case "$rule" in Read|Glob|Grep|Edit|Write|NotebookEdit) ;; *) scoped+=("$rule") ;; esac
+  done
+  allowed=("${scoped[@]}")
+fi
 allowed+=(${allow[@]+"${allow[@]}"})
 
 # ---------------------------------------------------------------------------------------------
 # Prompt and output files
 # ---------------------------------------------------------------------------------------------
-run_dir_rel=".factory/runs/$ticket"
-run_dir="$root/$run_dir_rel"
+run_dir_rel="$runs_shown/$ticket"
+run_dir="$runs_root/$ticket"
 mkdir -p "$run_dir" || die "cannot create $run_dir"
 # Run output never belongs in git, even in a project where /factory:setup hasn't written .factory/.gitignore.
-[ -f "$root/.factory/runs/.gitignore" ] || printf '*\n' > "$root/.factory/runs/.gitignore"
+[ -f "$runs_root/.gitignore" ] || printf '*\n' > "$runs_root/.gitignore"
 prompt_file="$run_dir/$step.prompt.md"
 log="$run_dir/$step.jsonl"
 err="$run_dir/$step.stderr.txt"
@@ -245,30 +279,102 @@ fi
 
 started=$SECONDS
 
+on_windows=false
+[ -r "/proc/$$/winpid" ] && command -v taskkill >/dev/null 2>&1 && on_windows=true
+
+# tree_pids <pid>: the process, its group and all their descendants, on one line. Windows process ids
+# under Git Bash. There, neither process table is enough alone: Git Bash doesn't know what a native
+# program started, and Windows loses the parent of anything a Git Bash program exec'd (`npm run dev`
+# from claude.exe's shell). So both are read, and a link in either one counts.
+# Lines for awk: P <id> <parent> <group> <Windows id>, and W <Windows id> <parent> <start time in ms>;
+# a parent that started after its child is a reused id, not its parent.
+tree_pids() {
+  {
+    if $on_windows; then
+      local d ppid pgid winpid
+      for d in /proc/[0-9]*; do
+        { read -r ppid < "$d/ppid" && read -r pgid < "$d/pgid" && read -r winpid < "$d/winpid"; } 2>/dev/null &&
+          printf 'P %s %s %s %s\n' "${d#/proc/}" "$ppid" "$pgid" "$winpid"
+      done
+      # shellcheck disable=SC2016
+      powershell.exe -NoProfile -NonInteractive -Command 'Get-CimInstance Win32_Process | ForEach-Object {
+        $t = 0; if ($_.CreationDate) { $t = [math]::Floor($_.CreationDate.Ticks / 10000) }
+        "W $($_.ProcessId) $($_.ParentProcessId) $t" }' < /dev/null 2>/dev/null | tr -d '\r'
+    else
+      ps -A -o pid= -o ppid= -o pgid= | awk '{ print "P", $1, $2, $3, $1 }'
+    fi
+  } | awk -v root="$1" '
+    $1 == "P" { ppid[$2] = $3; pgid[$2] = $4; id[$2] = $5 }
+    $1 == "W" { wparent[$2] = $3; born[$2] = $4 }
+    END {
+      groups[root] = 1
+      do {
+        more = 0
+        for (p in ppid) if (!(id[p] in found) && (p == root || pgid[p] in groups ||
+            (ppid[p] in id && id[ppid[p]] in found))) { found[id[p]] = 1; more = 1 }
+        for (p in ppid) if (id[p] in found) groups[pgid[p]] = 1
+        for (w in wparent) if (!(w in found) && wparent[w] in found && wparent[w] in born &&
+            born[w] + 0 >= born[wparent[w]] + 0) { found[w] = 1; more = 1 }
+      } while (more)
+      for (f in found) printf "%s ", f
+      print ""
+    }'
+}
+
 kill_tree() {
-  # The step and the pretest each run in their own process group (set -m), so one signal reaches
-  # everything they started. Native Windows children (claude.exe and what it spawns under Git Bash)
-  # are outside POSIX process groups and are stopped through taskkill on the Windows process tree.
-  local pid=$1 winpid=""
-  [ -r "/proc/$pid/winpid" ] && winpid=$(cat "/proc/$pid/winpid" 2>/dev/null)
-  if [ -n "$winpid" ] && command -v taskkill >/dev/null 2>&1; then
-    taskkill //F //T //PID "$winpid" >/dev/null 2>&1
+  # The step and the suite each run in their own process group (set -m), so one signal reaches most of
+  # what they started. The rest (native Windows programs, and commands the worker put in groups of
+  # their own) is listed first, while the parents that lead to it are still there.
+  local pid=$1 found=() args=() p
+  read -ra found <<< "$(tree_pids "$pid")"
+  if $on_windows; then
+    for p in ${found[@]+"${found[@]}"}; do args+=(//PID "$p"); done
+    [ "${#args[@]}" -gt 0 ] && taskkill //F //T "${args[@]}" >/dev/null 2>&1
+  else
+    [ "${#found[@]}" -gt 0 ] && kill -TERM "${found[@]}" >/dev/null 2>&1
   fi
   kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
   sleep 2
   kill -KILL -- "-$pid" >/dev/null 2>&1
   kill -KILL "$pid" >/dev/null 2>&1
+  $on_windows || { [ "${#found[@]}" -gt 0 ] && kill -KILL "${found[@]}" >/dev/null 2>&1; }
   return 0
+}
+
+# If this script is ended early, what it started ends too. A signal is handled by the trap. A forced
+# end (kill -9, and any kill from a Windows program) runs no trap, so a small background process
+# watches for it. That one is started through a subshell that exits at once, in a group of its own,
+# so that killing this script's group or Windows process tree doesn't take it along.
+child_pid=""
+stop_early() {
+  trap '' INT TERM HUP
+  [ -n "$child_pid" ] && kill_tree "$child_pid"
+  exit "$1"
+}
+trap 'stop_early 130' INT
+trap 'stop_early 143' TERM
+trap 'stop_early 129' HUP
+guard_child() {
+  child_pid=$1
+  set -m
+  ( (
+    while kill -0 "$child_pid"; do
+      kill -0 "$$" || { kill_tree "$child_pid"; break; }
+      sleep 1
+    done
+  ) & ) > /dev/null 2>&1 < /dev/null &
+  set +m
 }
 
 # ---------------------------------------------------------------------------------------------
 # The automated suite, run here rather than by a worker: before a test step (--pretest) and after an
 # implement or fix step (--suite). Results are kept per commit under .factory/runs/suite/: a later
 # step at the same HEAD reuses one, and the result at a step's starting commit is its baseline. A
-# run that timed out is not kept.
+# run that timed out is not kept. Steps in several worktrees may share the folder, so a result is
+# put in place whole.
 # ---------------------------------------------------------------------------------------------
-suite_dir="$root/.factory/runs/suite"
-suite_dir_rel=".factory/runs/suite"
+suite_dir="$runs_root/suite"
+suite_dir_rel="$runs_shown/suite"
 automated_exit="" automated_reused=false head_sha=""
 start_sha=$(git rev-parse HEAD 2>/dev/null) || start_sha=""
 
@@ -278,8 +384,7 @@ run_suite() {
   local cmd=$1 deadline=$2 cache body pid code suite_timed_out=false
   head_sha=$(git rev-parse HEAD 2>/dev/null) || head_sha=""
   cache="$suite_dir/${head_sha:-nohead}.txt"
-  if [ -n "$head_sha" ] && [ -f "$cache" ]; then
-    cp "$cache" "$automated_file"
+  if [ -n "$head_sha" ] && [ -f "$cache" ] && cp "$cache" "$automated_file"; then
     automated_reused=true
   else
     body="$run_dir/$step.automated.tmp"
@@ -289,6 +394,7 @@ run_suite() {
     bash -c "$cmd" > "$body" 2>&1 < /dev/null &
     pid=$!
     set +m
+    guard_child "$pid"
     while kill -0 "$pid" 2>/dev/null; do
       if [ "$SECONDS" -ge "$deadline" ]; then
         suite_timed_out=true
@@ -299,11 +405,13 @@ run_suite() {
     done
     wait "$pid" 2>/dev/null
     code=$?
+    child_pid=""
     $suite_timed_out && code=124
     { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
     rm -f "$body"
     if [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then
-      mkdir -p "$suite_dir" && cp "$automated_file" "$cache"
+      mkdir -p "$suite_dir" && cp "$automated_file" "$cache.$$.tmp" && mv -f "$cache.$$.tmp" "$cache"
+      rm -f "$cache.$$.tmp"
     fi
   fi
   automated_exit=$(head -n 1 "$automated_file" | sed 's/^exit code: //')
@@ -315,11 +423,18 @@ run_suite() {
   if [ -z "$resume" ]; then
     cat "$plugin_root/roles/$role_prompt.md"
     printf '\n\n# Project\n\n'
-    if [ -f "$root/.factory/project.md" ]; then cat "$root/.factory/project.md"
+    if [ -f "$main_root/.factory/project.md" ]; then cat "$main_root/.factory/project.md"
     else printf '(This project has no .factory/project.md. Use CLAUDE.md and the repository itself.)\n'; fi
     printf '\n\n# Your task\n\n'
   fi
   cat "$task"
+  if [ -n "$runs_arg" ]; then
+    printf '\n\n# Run folder\n\n'
+    printf 'You are working in a git worktree. This run keeps its files outside it, in:\n\n    %s\n\n' "$run_dir"
+    printf "That folder already exists. Wherever these instructions say \`.factory/runs/\`, use it instead, by its\n"
+    printf 'full path: read run files there, and put screenshots, other output and scratch files there. It is\n'
+    printf "the only place outside the worktree you may use. Never write under the worktree's own \`.factory/runs/\`.\n"
+  fi
   if [ -n "$pretest" ]; then
     reused_note=""
     $automated_reused && reused_note=", reused from an earlier step at the same commit"
@@ -343,6 +458,7 @@ args=(-p --output-format stream-json --verbose
   --permission-mode "$mode" --max-turns "$max_turns"
   --allowedTools "$(join_by , "${allowed[@]}")"
   --disallowedTools "$(join_by , "${denied[@]}")")
+[ -n "$runs_arg" ] && args+=(--add-dir "$run_dir")
 [ -n "$f_model" ] && args+=(--model "$f_model")
 [ -n "$resume" ] && args+=(--resume "$resume")
 [ -n "$budget" ] && args+=(--max-budget-usd "$budget")
@@ -368,6 +484,7 @@ set -m          # give the step its own process group, so a timeout can stop all
 launch &
 pid=$!
 set +m
+guard_child "$pid"
 timed_out=false
 while kill -0 "$pid" 2>/dev/null; do
   if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
@@ -380,6 +497,7 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 wait "$pid" 2>/dev/null
 exit_code=$?
+child_pid=""
 
 # The suite after an implement or fix step: only when the step finished and moved HEAD, so a failed
 # step (which the orchestrator reruns) or one that committed nothing spends no time on it.
@@ -390,7 +508,7 @@ if [ -n "$suite" ] && ! $timed_out && [ "$exit_code" = 0 ] &&
 fi
 elapsed=$((SECONDS - started))
 # Plan usage samples from this step, for the run's usage report (see plan-usage.sh).
-bash "$script_dir/plan-usage.sh" record "$log" >/dev/null 2>&1 || true
+bash "$script_dir/plan-usage.sh" record "$log" "$runs_root" >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------------------------------------
 # Summary. Only top-level scalars are pulled out of the result event; the answer text stays in
