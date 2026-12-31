@@ -284,76 +284,85 @@ fi
 
 started=$SECONDS
 
-on_windows=false
-[ -r "/proc/$$/winpid" ] && command -v taskkill >/dev/null 2>&1 && on_windows=true
+# ---------------------------------------------------------------------------------------------
+# Starting a child (the worker or the suite) and ending it with everything it started: when it runs
+# out of time, and when this script is ended early. A signal is handled by the trap; one that arrives
+# while a child is being started waits until the child's id is known. A forced end (kill -9, and any
+# kill from a Windows program) runs no trap, so a background process watches each child and ends it
+# when this script is gone. The child starts that process itself, before its real work, so it never
+# works unwatched. The watcher may take a second or so to notice.
+#
+# On Windows the watcher is step-job.ps1, which holds the child in a job object: Windows itself then
+# keeps track of all it starts. Following process ids doesn't do there. Git Bash and Windows each know
+# only some of the parents, native programs take their direct children along when they end and leave
+# the rest without a parent, and ids are reused fast enough to hit a program that isn't ours.
+# ---------------------------------------------------------------------------------------------
+on_windows=false own_group=""
+if [ -r "/proc/$$/winpid" ] && command -v taskkill >/dev/null 2>&1; then on_windows=true
+else own_group=$(ps -o pgid= -p "$$" | tr -d ' '); fi
 
-# tree_pids <pid>: the process, its group and all their descendants, on one line. Windows process ids
-# under Git Bash. There, neither process table is enough alone: Git Bash doesn't know what a native
-# program started, and Windows loses the parent of anything a Git Bash program exec'd (`npm run dev`
-# from claude.exe's shell). So both are read, and a link in either one counts.
-# Lines for awk: P <id> <parent> <group> <Windows id>, and W <Windows id> <parent> <start time in ms>;
-# a parent that started after its child is a reused id, not its parent.
-tree_pids() {
-  {
-    if $on_windows; then
-      local d ppid pgid winpid
-      for d in /proc/[0-9]*; do
-        { read -r ppid < "$d/ppid" && read -r pgid < "$d/pgid" && read -r winpid < "$d/winpid"; } 2>/dev/null &&
-          printf 'P %s %s %s %s\n' "${d#/proc/}" "$ppid" "$pgid" "$winpid"
-      done
-      # shellcheck disable=SC2016
-      powershell.exe -NoProfile -NonInteractive -Command 'Get-CimInstance Win32_Process | ForEach-Object {
-        $t = 0; if ($_.CreationDate) { $t = [math]::Floor($_.CreationDate.Ticks / 10000) }
-        "W $($_.ProcessId) $($_.ParentProcessId) $t" }' < /dev/null 2>/dev/null | tr -d '\r'
-    else
-      ps -A -o pid= -o ppid= -o pgid= | awk '{ print "P", $1, $2, $3, $1 }'
-    fi
-  } | awk -v root="$1" '
-    $1 == "P" { ppid[$2] = $3; pgid[$2] = $4; id[$2] = $5 }
-    $1 == "W" { wparent[$2] = $3; born[$2] = $4 }
+# list_tree <pid>: sets tree_found to the process, its group and all their descendants that are alive.
+# tree_groups carries the groups found to the next call, to trace those whose parent has ended since.
+# Not used on Windows.
+tree_found=() tree_groups=""
+list_tree() {
+  local out
+  # Z: ended, and only waiting for its parent to notice.
+  out=$(ps -A -o pid= -o ppid= -o pgid= -o stat= | awk -v root="$1" -v own="$own_group" -v seen="$tree_groups" '
+    $4 !~ /^Z/ { ppid[$1] = $2; pgid[$1] = $3 }
     END {
+      n = split(seen, g, " ")
+      for (i = 1; i <= n; i++) groups[g[i]] = 1
       groups[root] = 1
       do {
         more = 0
-        for (p in ppid) if (!(id[p] in found) && (p == root || pgid[p] in groups ||
-            (ppid[p] in id && id[ppid[p]] in found))) { found[id[p]] = 1; more = 1 }
-        for (p in ppid) if (id[p] in found) groups[pgid[p]] = 1
-        for (w in wparent) if (!(w in found) && wparent[w] in found && wparent[w] in born &&
-            born[w] + 0 >= born[wparent[w]] + 0) { found[w] = 1; more = 1 }
+        for (p in ppid) if (!(p in found) && (p == root || pgid[p] in groups || ppid[p] in found)) {
+          found[p] = 1; more = 1
+          if (pgid[p] != own) groups[pgid[p]] = 1
+        }
       } while (more)
-      for (f in found) printf "%s ", f
+      for (p in found) printf "%s ", p
       print ""
-    }'
+      for (p in groups) printf "%s ", p
+    }')
+  read -ra tree_found <<< "${out%%$'\n'*}"
+  tree_groups=${out#*$'\n'}
 }
 
+# kill_tree <pid>: end a child and everything it started.
 kill_tree() {
-  # The step and the suite each run in their own process group (set -m), so one signal reaches most of
-  # what they started. The rest (native Windows programs, and commands the worker put in groups of
-  # their own) is listed first, while the parents that lead to it are still there.
-  local pid=$1 found=() args=() p
-  read -ra found <<< "$(tree_pids "$pid")"
+  local pid=$1 signal=TERM round winpid=""
   if $on_windows; then
-    for p in ${found[@]+"${found[@]}"}; do args+=(//PID "$p"); done
-    [ "${#args[@]}" -gt 0 ] && taskkill //F //T "${args[@]}" >/dev/null 2>&1
-  else
-    [ "${#found[@]}" -gt 0 ] && kill -TERM "${found[@]}" >/dev/null 2>&1
+    # The stop file comes first: a child that isn't in its job yet sees it and doesn't start.
+    : > "$job.stop"
+    for round in {1..100}; do
+      if [ ! -f "$job.ready" ] || [ ! -f "$job.stop" ]; then break; fi
+      sleep 0.1
+    done
+    if [ -f "$job.stop" ]; then # no job, or no answer: do what can be done without
+      [ -r "/proc/$pid/winpid" ] && read -r winpid < "/proc/$pid/winpid"
+      [ -n "$winpid" ] && taskkill //F //T //PID "$winpid" >/dev/null 2>&1
+      kill -TERM -- "-$pid" >/dev/null 2>&1
+      sleep 2
+    fi
+    kill -KILL -- "-$pid" >/dev/null 2>&1
+    rm -f "$job.stop"
+    return 0
   fi
-  kill -TERM -- "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1
-  sleep 2
-  kill -KILL -- "-$pid" >/dev/null 2>&1
-  kill -KILL "$pid" >/dev/null 2>&1
-  $on_windows || { [ "${#found[@]}" -gt 0 ] && kill -KILL "${found[@]}" >/dev/null 2>&1; }
+  # Listed and ended again until nothing is left: a worker can start something between the two.
+  tree_groups=""
+  for round in 1 2 3 4 5 6; do
+    list_tree "$pid"
+    [ "$round" = 1 ] || [ "${#tree_found[@]}" -gt 0 ] || break
+    [ "${#tree_found[@]}" -eq 0 ] || kill "-$signal" "${tree_found[@]}" >/dev/null 2>&1
+    kill "-$signal" -- "-$pid" >/dev/null 2>&1
+    [ "$signal" = KILL ] || sleep 2 # to end by themselves
+    signal=KILL
+  done
   return 0
 }
 
-# If this script is ended early, what it started ends too. A signal is handled by the trap; one that
-# arrives while a child is being started waits until the child's id is known. A forced end (kill -9,
-# and any kill from a Windows program) runs no trap, so each child is watched by a small background
-# process that ends it when this script is gone. The child starts that process itself, before its real
-# work, so it never works unwatched, whenever this script is killed.
-# What is left: the watcher looks once a second, so a child can outlive a forced end by a few seconds,
-# and a program started in the moment between kill_tree's listing and its kill can be missed.
-child_pid="" starting=false stop_code=""
+child_pid="" starting=false stop_code="" children=0 job=""
 stop_early() {
   if $starting; then stop_code=${stop_code:-$1}; return; fi
   trap '' INT TERM HUP
@@ -364,9 +373,11 @@ trap 'stop_early 130' INT
 trap 'stop_early 143' TERM
 trap 'stop_early 129' HUP
 
-# start_child <command...>: run it in the background, in its own process group so a timeout can stop
-# all of it, and set child_pid.
+# start_child <command...>: run it in the background, in its own process group, and set child_pid.
+# Call child_done once it has been waited for.
 start_child() {
+  children=$((children + 1))
+  job="$run_dir/.$step.$$.$children.job" # step-job.ps1's control files
   starting=true
   set -m
   run_watched "$@" &
@@ -375,24 +386,48 @@ start_child() {
   starting=false
   [ -z "$stop_code" ] || stop_early "$stop_code"
 }
+child_done() {
+  child_pid=""
+  if [ -f "$job.ready" ]; then : > "$job.done"; fi
+}
 
 run_watched() { # in the child
   # Bash 3.2 has no BASHPID; there, a shell started from here reports its parent.
-  local self=${BASHPID:-}
+  local self=${BASHPID:-} winpid runner_winpid
   # shellcheck disable=SC2016
   [ -n "$self" ] || self=$(exec sh -c 'echo "$PPID"')
-  # The watcher is started through a subshell that exits at once, in a group of its own, so killing
+  # Either watcher is started through a subshell that exits at once, in a group of its own, so killing
   # this script's group or Windows process tree doesn't take it along.
-  set -m
-  ( (
-    while kill -0 "$self"; do
-      kill -0 "$$" || { kill_tree "$self"; break; }
-      sleep 1
+  if $on_windows; then
+    read -r winpid < "/proc/$self/winpid"
+    { read -r runner_winpid < "/proc/$$/winpid"; } 2>/dev/null || exit 1
+    set -m
+    # From /, so it never keeps a worktree from being removed.
+    ( (
+      cd / || exit
+      powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script_dir/step-job.ps1" \
+        -Child "$winpid" -Runner "$runner_winpid" -Control "$job" || : > "$job.failed"
+    ) & ) > /dev/null 2>&1 < /dev/null &
+    wait "$!"
+    set +m
+    for _ in {1..300}; do
+      if [ -f "$job.ready" ] || [ -f "$job.failed" ] || [ -f "$job.stop" ]; then break; fi
+      sleep 0.1
     done
-  ) & ) > /dev/null 2>&1 < /dev/null &
-  wait "$!"
-  set +m
-  kill -0 "$$" 2>/dev/null || exit 1
+  fi
+  if [ ! -f "$job.ready" ]; then
+    set -m
+    ( (
+      while kill -0 "$self"; do
+        kill -0 "$$" || { kill_tree "$self"; break; }
+        sleep 1
+      done
+    ) & ) > /dev/null 2>&1 < /dev/null &
+    wait "$!"
+    set +m
+  fi
+  rm -f "$job.failed"
+  if [ -f "$job.stop" ] || ! kill -0 "$$" 2>/dev/null; then exit 1; fi
   "$@"
 }
 
@@ -432,7 +467,7 @@ run_suite() {
     done
     wait "$pid" 2>/dev/null
     code=$?
-    child_pid=""
+    child_done
     $suite_timed_out && code=124
     { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
     rm -f "$body"
@@ -521,7 +556,7 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 wait "$pid" 2>/dev/null
 exit_code=$?
-child_pid=""
+child_done
 
 # The suite after an implement or fix step: only when the step finished and moved HEAD, so a failed
 # step (which the orchestrator reruns) or one that committed nothing spends no time on it.

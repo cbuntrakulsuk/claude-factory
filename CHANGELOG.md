@@ -7,7 +7,8 @@
   limited to the worktree and its ticket's run folder; its Bash commands are not a security boundary.
 - Ending `run-step.sh` early, even by force, now ends the worker and everything it started. On
   Windows this and a timeout also reach programs that were missed before, such as a dev server
-  started with `npm run`.
+  started with `npm run`. There, each worker and suite now runs in a Windows job object
+  (`runner/step-job.ps1`), which adds about a second to a step.
 - A suite result kept for a commit is put in place whole, so another step never reads half of one.
 
 ## 0.1.13

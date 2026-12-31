@@ -43,7 +43,7 @@ case "${FAKE_MODE:-success}" in
     sleep 611 &
     if command -v cmd.exe >/dev/null 2>&1; then ping -n 611 127.0.0.1 >/dev/null 2>&1 & fi
     sleep 600 ;;
-  tree)
+  tree|busy)
     # Native programs (node) at each place a worker's can be: its own child, behind a script, and
     # behind a script that a native program's shell runs, as `npm run dev` is under claude.exe.
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -51,7 +51,10 @@ case "${FAKE_MODE:-success}" in
     printf 'node "$1" "$2"\ntrue\n' > "$out/script.sh"
     node "$here/fake-tree.js" "$out/beat-child" &
     bash "$out/script.sh" "$here/fake-tree.js" "$out/beat-script" &
-    node "$here/fake-tree.js" "$out/beat-native" bash -c 'bash "$1" "$2" "$3"; true' _ \
+    # busy: that last one is started again and again, so some are always just starting.
+    again=(); [ "$FAKE_MODE" = tree ] || again=(--again)
+    # shellcheck disable=SC2016
+    node "$here/fake-tree.js" ${again[@]+"${again[@]}"} "$out/beat-native" bash -c 'bash "$1" "$2" "$3"; true' _ \
       "$out/script.sh" "$here/fake-tree.js" "$out/beat-nested" &
     # The worker itself, so a test can see whether it still runs too.
     for _ in $(seq 1 300); do printf . >> "$out/beat-worker"; sleep 0.2; done ;;

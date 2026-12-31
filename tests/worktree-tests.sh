@@ -142,18 +142,20 @@ case_runner="$tmp/slow/runner/run-step.sh"
 FAKE_MODE=tree start_case start-term --step fix-16 --role fix --engine sonnet
 FAKE_MODE=tree start_case start-kill --step fix-17 --role fix --engine sonnet
 case_runner=""
-cases="term kill timeout start-term"
+FAKE_MODE=busy start_case busy --step fix-18 --role fix --engine sonnet
+cases="term kill timeout start-term busy"
 if [ -r "/proc/$$/winpid" ]; then
   FAKE_MODE=tree start_case windows --step fix-14 --role fix --engine sonnet
   FAKE_MODE=tree start_case windows-tree --step fix-15 --role fix --engine sonnet
   cases="$cases windows windows-tree"
 fi
-# These two are ended as soon as they are in that gap, before the others are waited for.
+# These three are ended while they are starting things, before the others are waited for.
 i=0; while [ ! -f "$tmp/start-term/starting" ] || [ ! -f "$tmp/start-kill/starting" ]; do
   sleep 0.1; i=$((i + 1)); [ "$i" -lt 200 ] || break
 done
+wait_for "$tmp/busy/beat-nested"
 { # bash reports each killed job on stderr
-kill -TERM "${runner_pids[4]}"
+kill -TERM "${runner_pids[4]}" "${runner_pids[6]}"
 kill -KILL "${runner_pids[5]}"
 wait "${runner_pids[4]}"; start_rc=$?
 wait "${runner_pids[5]}"
@@ -166,8 +168,8 @@ kill -TERM "${runner_pids[0]}"
 kill -KILL "${runner_pids[1]}" "${runner_pids[3]}"
 if [ -r "/proc/$$/winpid" ]; then
   # From a native program, as the ticket runner will: Windows has no signals, so no trap runs.
-  node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[6]}/winpid")"
-  taskkill //F //T //PID "$(cat "/proc/${runner_pids[7]}/winpid")" > /dev/null 2>&1
+  node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[7]}/winpid")"
+  taskkill //F //T //PID "$(cat "/proc/${runner_pids[8]}/winpid")" > /dev/null 2>&1
 fi
 wait "${runner_pids[0]}"; rc=$?
 wait
@@ -186,6 +188,7 @@ expect "suite: its program ended"        stopped suite beat-child
 # This worker may have been ended before it did anything, so having run isn't asked for.
 quiet() { [ "$(printf '%s\n' "$before" | grep "^$1/")" = "$(printf '%s\n' "$after" | grep "^$1/")" ]; }
 expect "start-kill: nothing left running" quiet start-kill
+expect "no control files left"           is "$(find "$runs" -name '*.job.*')" ""
 expect "the timeout is reported"         file_has "$tmp/timeout/stdout.txt" '"status":"timed_out"'
 
 printf '\n%s worktree tests passed, %s failed\n' "$pass" "$fail"

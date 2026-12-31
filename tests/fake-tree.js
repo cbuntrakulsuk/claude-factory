@@ -1,10 +1,18 @@
 // fake-tree.js: stands in for something a worker started, for the tests that end a step early.
-// Usage: node fake-tree.js <file> [<command> [<argument>...]]
+// Usage: node fake-tree.js [--again] <file> [<command> [<argument>...]]
 // Adds a dot to <file> five times a second, so a test can see whether it still runs, and starts the
-// command, if any. It ends by itself after 60 s, so a failing test leaves nothing behind for long.
+// command, if any; with --again, 40 times, one every 300 ms. It ends by itself after 60 s, so a failing
+// test leaves nothing behind for long.
 'use strict';
 const fs = require('fs');
-const [file, command, ...args] = process.argv.slice(2);
-if (command) require('child_process').spawn(command, args, { stdio: 'ignore', windowsHide: true });
+const argv = process.argv.slice(2);
+let left = argv[0] === '--again' ? 40 : 1;
+if (left > 1) argv.shift();
+const [file, command, ...args] = argv;
+const start = () => {
+  if (command && left-- > 0) require('child_process').spawn(command, args, { stdio: 'ignore', windowsHide: true });
+};
+start();
+setInterval(start, 300);
 setInterval(() => fs.appendFileSync(file, '.'), 200);
 setTimeout(() => process.exit(), 60000);
