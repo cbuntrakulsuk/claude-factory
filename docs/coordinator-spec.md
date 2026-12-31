@@ -11,7 +11,7 @@ When this is done, the user can:
 - Talk to one agent, the coordinator, and never start another agent by hand.
 - Say “let’s start on #123” and steer the ticket before or during the work.
 - Plan the next feature with the coordinator while tickets are running, then start that work beside them.
-- Get one combined report when all the tickets from a command are finished, and hear sooner only when something needs a decision.
+- See one line when all the tickets from a command are finished, ask for the full report when they want it, and hear sooner only when something needs a decision.
 - Say “hill climb the engine sound against this clip” and pick from the best two or three results.
 
 Existing `/factory:run` commands keep working as they do today.
@@ -49,7 +49,7 @@ A normal session:
 2. The coordinator queues it and is free again right away. The scheduler starts a runner.
 3. The user and coordinator plan another feature with the grilling, spec and ticket skills while #123 runs.
 4. The panel shows what each agent is doing. If something needs the user, it pings them, and they answer there without touching the planning chat.
-5. The scheduler merges #123 when it passes, and the panel marks it done. As it was the command’s only ticket, its report follows.
+5. The scheduler merges #123 when it passes, and the panel marks it done. As it was the command’s only ticket, the coordinator’s next reply ends with “#123 finished, 2 checks for you”.
 6. The user says to start the new tickets. Unblocked ones run side by side, up to the limit.
 
 ## Part 1: ticket runners
@@ -84,7 +84,7 @@ Run files are always read and written in the main folder at `.factory/runs/<tick
 | --- | --- | --- |
 | `state.json` | Runner | Current step, commits, fix rounds, sessions |
 | `directions.md` | Coordinator | The user’s directions, read before every step |
-| `runner.lock` | Runner | Process id, so a ticket never gets two runners |
+| `runner.lock` | Runner | Process id and that process’s start time, so a ticket never gets two runners and a reused id doesn’t count as a live one |
 | `report.md` | Runner | The result, under one screen long |
 
 The scheduler keeps `.factory/runs/status/board.json`: every ticket, its command, what blocks it, and whether it is waiting, running, merging, merged, blocked, skipped or out of usage. Only the scheduler writes it. Files are replaced whole, so a reader never sees half of one.
@@ -94,10 +94,10 @@ To ask for something (queue, pause, stop, resume, or an answer from `decide`), t
 ### Reporting back
 
 - The report gives the status, what now works, the commit, checks for a person, and any problems left.
-- The scheduler reads each report, updates the board and takes the next step. It is a detached process with its own lock, and exits when nothing is queued or running.
+- The scheduler reads each report, updates the board and takes the next step. It is a detached process with its own lock, holding its process id and start time like `runner.lock`, and exits when nothing is queued or running.
 - A finished ticket never wakes the coordinator, and there is no message per ticket.
-- When all the tickets from a command are finished (merged, blocked or skipped), the scheduler writes one combined report for it, and the coordinator shows it once. If the session was closed, the next one shows it. It holds what today’s final message holds.
-- Between those reports, the coordinator adds one line to a reply when something needs the user. It is told on its own only when all work has stopped and can’t go on, such as when every engine is out of usage.
+- When all the tickets from a command are finished (merged, blocked or skipped), the scheduler writes one combined report for it, holding what today’s final message holds. The coordinator doesn’t print it. It adds one line, once, at the end of its next reply, such as “#123 finished, 2 checks for you”, and shows the full report when the user asks. If the session was closed, the next one adds the line.
+- The coordinator also adds one line at the end of a reply when something needs the user. It is told on its own only when all work has stopped and can’t go on, such as when every engine is out of usage.
 - When the user asks about a ticket, the coordinator reads its report, never the logs, so its context stays small.
 
 ### Finishing a command
@@ -136,6 +136,7 @@ Nothing is pushed. The user pushes the work branch and opens any pull request.
 - [ ] Two tickets that conflict end with both merged and the suite passing, or with the second one blocked and the work branch unchanged.
 - [ ] With `max_parallel_tickets` set to 1, tickets run one after another.
 - [ ] A command with three tickets gives one combined report, after the last one finishes.
+- [ ] A lock whose process id now belongs to another program doesn’t count as live, for a runner or the scheduler.
 - [ ] Two requests written at the same moment are both carried out.
 
 ## Part 2: the coordinator
@@ -172,7 +173,7 @@ It skips the question when the user typed `/factory:run`, asked for `queue`, or 
 ### Planning while tickets run
 
 - Queuing tickets never ties up the coordinator. The user types `/grill-with-docs`, `/to-spec` or `/to-tickets`, and the coordinator works through them while runners work. Those skills can’t be started by a model, and their settings stay as they are.
-- Pings and decisions go to the panel, not the planning chat. Only a command’s combined report appears in the chat.
+- Pings and decisions go to the panel, not the planning chat. When a command finishes, the chat gets one line at the end of a reply, never the full report.
 - With no panel open, the coordinator adds one line at the end of a reply only when something needs the user.
 - Documents that planning writes are committed to the work branch before their tickets start. A new worktree can’t see uncommitted files.
 
@@ -192,7 +193,7 @@ Asked how things are going, the coordinator answers from the board: what’s run
 - [ ] “Let’s start on #123” starts #123 only, and the coordinator can answer the next message right away.
 - [ ] “What does #123 say?” doesn’t start anything.
 - [ ] With #123 running, “also start #130” starts it beside #123 when nothing blocks it.
-- [ ] A ticket that passes during a grilling session is merged, and the next one starts, without a message in the chat until the whole command is finished.
+- [ ] A ticket that passes during a grilling session is merged, and the next one starts, without a message in the chat. When the whole command is finished, the next reply ends with one line about it.
 - [ ] “Stop #123” leaves no process of that ticket running, on Windows too.
 - [ ] A direction given before the start appears in the implement and review tasks.
 - [ ] A direction given during the implement step is applied in a fix step, and `fix_rounds` doesn’t go up.
@@ -283,7 +284,7 @@ Below the cards are the waiting tickets with what blocks them, the finished tick
 
 ### Acceptance criteria
 
-- [ ] A finished ticket shows up in the panel and adds nothing to the coordinator’s chat before its command’s combined report.
+- [ ] A finished ticket shows up in the panel and adds nothing to the coordinator’s chat, except one line at the end of a reply once its whole command is finished.
 - [ ] Picking a sound in the panel applies it to the ticket, with no message to the coordinator.
 - [ ] Failing a check with a note starts a fix that includes the note.
 - [ ] A reviewer’s problem appears in the ticket’s feed when the review ends.
