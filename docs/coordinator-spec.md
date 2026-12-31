@@ -11,10 +11,12 @@ When this is done, the user can:
 - Talk to one agent, the coordinator, and never start another agent by hand.
 - Say “let’s start on #123” and steer the ticket before or during the work.
 - Plan the next feature with the coordinator while tickets are running, then start that work beside them.
-- Hear from the coordinator when each ticket finishes, gets stuck or needs a decision.
+- Get one combined report when all the tickets from a command are finished, and hear sooner only when something needs a decision.
 - Say “hill climb the engine sound against this clip” and pick from the best two or three results.
 
 Existing `/factory:run` commands keep working as they do today.
+
+A **command** below is one request to start tickets, typed as `/factory:run` or said in conversation. Its tickets are queued, finished and reported together.
 
 ## What lives in which repo
 
@@ -22,7 +24,7 @@ The factory owns the process. Each project owns how its own sounds and visuals a
 
 | Repo | What changes there |
 | --- | --- |
-| `claude-factory` | `skills/run/SKILL.md` becomes the coordinator, a new `skills/climb/SKILL.md`, new `scheduler`, `ticket-runner`, `merge-ticket`, `decide` and climb round scripts in `runner/`, a new `roles/climber.md`, `roles/implementer.md`, `roles/reviewer.md`, `runner/run-step.sh`, `skills/config/SKILL.md`, `defaults.json`, `/factory:setup`, tests, README |
+| `claude-factory` | `skills/run/SKILL.md` becomes the coordinator, a new `skills/climb/SKILL.md`, new `scheduler`, `ticket-runner`, `merge-ticket`, `decide` and climb round scripts in `runner/`, a new `roles/climber.md`, `roles/implementer.md`, `roles/reviewer.md`, `runner/run-step.sh`, `skills/config/SKILL.md`, `defaults.json`, `/factory:setup`, tests, README (which says Node is required) |
 | The Herdr mod app-dashboard | The factory panel, which reads the factory’s files and calls its `decide` command |
 | `ghost-of-akina` | `.factory/config.json` and `.factory/project.md` from `/factory:setup`, area guides, worktree setup, a screenshot command, and the render and score commands for engine sound |
 
@@ -35,8 +37,8 @@ The coordinator decides and talks. A ticket runner takes one ticket from start t
 | Role | Runs on | Job |
 | --- | --- | --- |
 | Coordinator | Claude, in the user’s Herdr session | Talks and plans with the user, opens issues, decides order, queues tickets |
-| Scheduler | A script | Starts queued tickets, merges passing ones, keeps the board current, carries out the user’s decisions |
-| Ticket runner | A script, with judgment calls on DeepSeek | Takes one ticket through implement, review, test and fix, then writes a report |
+| Scheduler | A script | Starts queued tickets, merges passing ones, keeps the board current, carries out requests, and finishes each command: Docs step, labels, closing issues, combined report, shutdown |
+| Ticket runner | A script, with judgment calls on the `runner` engine | Takes one ticket through implement, review, test and fix, then writes a report |
 | Workers | The engine set for each role | Do one step: implement, review, test or fix |
 | Climb runner | The engine chosen for the climb | Runs one hill climb, then writes a report |
 | Factory panel | The user’s Herdr app, beside the coordinator | Shows live progress, pings the user and takes decisions |
@@ -47,7 +49,7 @@ A normal session:
 2. The coordinator queues it and is free again right away. The scheduler starts a runner.
 3. The user and coordinator plan another feature with the grilling, spec and ticket skills while #123 runs.
 4. The panel shows what each agent is doing. If something needs the user, it pings them, and they answer there without touching the planning chat.
-5. The scheduler merges #123 when it passes, and the panel marks it done.
+5. The scheduler merges #123 when it passes, and the panel marks it done. As it was the command’s only ticket, its report follows.
 6. The user says to start the new tickets. Unblocked ones run side by side, up to the limit.
 
 ## Part 1: ticket runners
@@ -55,10 +57,13 @@ A normal session:
 ### The runner
 
 - `runner/ticket-runner` is its own detached process, started the way `shutdown-guard.js` is. It keeps going while the coordinator is busy, after `/clear`, and if the coordinator’s window closes.
+- It is a Node script, so Node is now required to run the factory. `run-step.sh` stays bash.
 - A script runs the loop, not a model. The per-ticket rules in today’s `run` skill move into it: retries, the suite check, fix rounds, escalation, fallbacks and blocking.
 - Three judgments go to a short call on the `roles.runner` engine: the ticket’s level, whether to test it, and which suite failures are new.
+- `roles.runner` is `sonnet` in the plugin’s defaults, like every other role. A user who wants DeepSeek sets it in their own config.
 - Those calls must return a fixed JSON shape. After two bad answers the runner uses the careful choice: complex, tested, and the failure is new.
 - A runner never asks the user anything. When it can’t go on, it marks the ticket blocked and reports why.
+- When an engine is out of usage, the runner switches to its fallback. Only when no fallback is left does it save and exit with the status `out_of_usage`, and the scheduler asks the user (see **Needs you**). The ticket isn’t blocked and can resume.
 - A runner never merges, closes issues or touches another ticket.
 
 ### Worktrees
@@ -67,12 +72,13 @@ A normal session:
 - `worktree_setup` in the project’s config is a command run once in each new worktree, such as `npm ci`.
 - `worktree_copy` lists git-ignored files a ticket needs, such as local secrets or test music.
 - Each worktree gets its own `FACTORY_PORT`, so two dev servers don’t collide.
+- Settings, `project.md` and engines in `.factory/` are always read from the main folder, committed or not. The one exception is the Docs step, which edits the tracked `project.md` in its own worktree and merges it.
 - A merged ticket’s worktree is removed. A blocked ticket’s worktree is kept until the user decides.
 - `max_parallel_tickets` sets the limit, default 2. A project that can’t run twice at once, such as a heavy Unity project, sets it to 1.
 
 ### Files and state
 
-Run files stay in the main folder at `.factory/runs/<ticket>/`, not in the worktree, so they survive its removal. `run-step.sh` gets a `--runs-dir` option for this.
+Run files are always read and written in the main folder at `.factory/runs/<ticket>/`, never in the worktree, so they survive its removal. Worker prompts and permissions point there. `run-step.sh` gets a `--runs-dir` option for this.
 
 | File | Written by | Holds |
 | --- | --- | --- |
@@ -81,22 +87,38 @@ Run files stay in the main folder at `.factory/runs/<ticket>/`, not in the workt
 | `runner.lock` | Runner | Process id, so a ticket never gets two runners |
 | `report.md` | Runner | The result, under one screen long |
 
-The scheduler keeps `.factory/runs/status/board.json`: every ticket, what blocks it, and whether it is waiting, running, merging, merged or blocked. Only the scheduler writes it. Files are replaced whole, so a reader never sees half of one.
+The scheduler keeps `.factory/runs/status/board.json`: every ticket, its command, what blocks it, and whether it is waiting, running, merging, merged, blocked, skipped or out of usage. Only the scheduler writes it. Files are replaced whole, so a reader never sees half of one.
+
+To ask for something (queue, pause, stop, resume, or an answer from `decide`), the coordinator writes one small file per request to `.factory/runs/requests/`. The scheduler picks them up in order and removes each one once it is carried out. Writing a request starts the scheduler if it isn’t running.
 
 ### Reporting back
 
 - The report gives the status, what now works, the commit, checks for a person, and any problems left.
 - The scheduler reads each report, updates the board and takes the next step. It is a detached process with its own lock, and exits when nothing is queued or running.
-- A finished ticket never wakes the coordinator. The coordinator is told only when all work has stopped and can’t go on, such as when every engine is out of usage.
+- A finished ticket never wakes the coordinator, and there is no message per ticket.
+- When all the tickets from a command are finished (merged, blocked or skipped), the scheduler writes one combined report for it, and the coordinator shows it once. If the session was closed, the next one shows it. It holds what today’s final message holds.
+- Between those reports, the coordinator adds one line to a reply when something needs the user. It is told on its own only when all work has stopped and can’t go on, such as when every engine is out of usage.
 - When the user asks about a ticket, the coordinator reads its report, never the logs, so its context stays small.
+
+### Finishing a command
+
+When all of a command’s tickets are finished, the scheduler does this, in order:
+
+1. **Docs.** If the project’s **Docs** section isn’t “none”, a small worker step does it for the merged tickets, in its own worktree, and it merges like a ticket. If it fails, the report says so and the rest goes on.
+2. **Labels and issues.** It sets each ticket’s final label, comments on blocked ones, and closes issues when `close_done` is on. Until then an issue keeps its progress label, which the scheduler updates from the board. A runner never changes labels.
+3. **Report.** It writes the combined report.
+4. **Shutdown**, when the command asked for it and no other work is running.
+
+A merged ticket keeps its ready label until step 2, so `queue` skips tickets already on the board.
 
 ### Merging
 
 1. The scheduler merges one finished ticket at a time.
 2. `merge-ticket` brings the current work branch into the ticket’s branch, inside its worktree, and runs the test suite there.
 3. If it passes, the work branch moves forward to include the ticket.
-4. A conflict or new test failure goes back to that ticket’s runner as a fix step, followed by a fix review. After two failed tries the ticket is blocked.
-5. The work branch only ever receives work that has passed. A blocked ticket has nothing to revert.
+4. The scheduler doesn’t judge failures. On a conflict or a failing suite it starts that ticket’s runner again in the ticket’s worktree, with the output. The runner decides whether any failure is new. If none is, the merge goes on. Otherwise it fixes the problem, followed by a fix review. After two failed tries the ticket is blocked.
+   The review covers only the fix’s own commits, and for a conflict how it was resolved. It leaves out other tickets’ work that the merge brought in.
+5. The work branch only ever receives work that has passed. A blocked ticket has nothing to revert, so `on_blocked` is ignored and marked deprecated.
 
 Nothing is pushed. The user pushes the work branch and opens any pull request.
 
@@ -113,6 +135,8 @@ Nothing is pushed. The user pushes the work branch and opens any pull request.
 - [ ] Starting a ticket that already has a live runner is refused.
 - [ ] Two tickets that conflict end with both merged and the suite passing, or with the second one blocked and the work branch unchanged.
 - [ ] With `max_parallel_tickets` set to 1, tickets run one after another.
+- [ ] A command with three tickets gives one combined report, after the last one finishes.
+- [ ] Two requests written at the same moment are both carried out.
 
 ## Part 2: the coordinator
 
@@ -143,32 +167,33 @@ It skips the question when the user typed `/factory:run`, asked for `queue`, or 
 
 - A new direction applies from the ticket’s next step, and the coordinator says which step that is.
 - If the implement step has already finished, the direction becomes a fix step. It doesn’t count toward `max_fix_rounds`.
-- If the ticket is already merged, it starts again as a play-test fix in a new worktree.
+- If the ticket is already merged, it starts again as a play-test fix: a new runner in a new worktree made from the current work branch. Its review covers only the fix’s own commits.
 
 ### Planning while tickets run
 
-- Queuing tickets never ties up the coordinator. It can run `grill-with-docs`, `to-spec` and `to-tickets` with the user while runners work.
-- Reports, pings and decisions go to the panel, not the planning chat.
+- Queuing tickets never ties up the coordinator. The user types `/grill-with-docs`, `/to-spec` or `/to-tickets`, and the coordinator works through them while runners work. Those skills can’t be started by a model, and their settings stay as they are.
+- Pings and decisions go to the panel, not the planning chat. Only a command’s combined report appears in the chat.
 - With no panel open, the coordinator adds one line at the end of a reply only when something needs the user.
 - Documents that planning writes are committed to the work branch before their tickets start. A new worktree can’t see uncommitted files.
 
 ### Pause, stop and clear
 
-- **“Pause”** lets each runner finish its current step, save and exit. **“Stop #123”** ends that runner’s step right away and keeps its worktree.
+- **“Pause”** lets each runner finish its current step, save and exit. **“Stop #123”** ends that runner’s step right away, with the worker and everything it started, and keeps its worktree.
 - **`/clear` and closing the window** don’t stop the scheduler or the runners. A new coordinator session reads `board.json` and says where things stand.
 - **Resume** starts the scheduler again if it isn’t running. It starts a runner only for tickets with no live one, and an interrupted step runs again in the same worktree.
 - The coordinator suggests `/compact` after a long planning session. Everything it needs to carry on is on disk.
 
 ### Status
 
-Asked how things are going, the coordinator answers from the board: what’s running and on which step, what’s waiting and why, and what needs the user. Workers run in the background and open no panes or windows. The watch setting is off by default and stays as an option for looking into a problem.
+Asked how things are going, the coordinator answers from the board: what’s running and on which step, what’s waiting and why, and what needs the user. Workers run in the background and open no panes or windows. The `watch` setting is off by default (it was `auto`) and stays as an option for looking into a problem.
 
 ### Acceptance criteria
 
 - [ ] “Let’s start on #123” starts #123 only, and the coordinator can answer the next message right away.
 - [ ] “What does #123 say?” doesn’t start anything.
 - [ ] With #123 running, “also start #130” starts it beside #123 when nothing blocks it.
-- [ ] A ticket that passes during a grilling session is merged, and the next one starts, without a message in the chat.
+- [ ] A ticket that passes during a grilling session is merged, and the next one starts, without a message in the chat until the whole command is finished.
+- [ ] “Stop #123” leaves no process of that ticket running, on Windows too.
 - [ ] A direction given before the start appears in the implement and review tasks.
 - [ ] A direction given during the implement step is applied in a fix step, and `fix_rounds` doesn’t go up.
 - [ ] After `/clear`, “where are we?” gives the right status and starts no second runner.
@@ -214,7 +239,7 @@ This section is on top and pings the user when an item arrives. Each item shows 
 | Hill climb pick | The best two or three results: sounds to play, images side by side, animations playing | Pick one, ask for more rounds, keep the original |
 | Check for a person | What to do and what should happen | Pass, or fail with a note |
 | Blocked ticket | What failed and what was tried | Try again with a note, skip it, open it with the coordinator |
-| Out of usage | Which engine, and when it resets | Wait, or switch to another engine |
+| Out of usage, with no fallback left | Which engine, and when it resets | Wait, or switch to another engine |
 
 - An item leaves the list when it’s answered, here or through the coordinator.
 - A failed check starts a play-test fix with the user’s note.
@@ -254,11 +279,11 @@ Below the cards are the waiting tickets with what blocks them, the finished tick
 
 - Every answer goes through one command, `decide <item id> <choice> [--note "..."]`. The coordinator uses the same command, so there is one path.
 - It refuses an item that is already answered or a choice that isn’t offered.
-- It starts the scheduler if it isn’t running, so an answer is never left unread.
+- It writes the answer to the requests folder, like any other request, and starts the scheduler if it isn’t running, so an answer is never left unread. Only one answer file can exist for an item, so the first one wins.
 
 ### Acceptance criteria
 
-- [ ] A finished ticket shows up in the panel and adds nothing to the coordinator’s chat.
+- [ ] A finished ticket shows up in the panel and adds nothing to the coordinator’s chat before its command’s combined report.
 - [ ] Picking a sound in the panel applies it to the ticket, with no message to the coordinator.
 - [ ] Failing a check with a note starts a fix that includes the note.
 - [ ] A reviewer’s problem appears in the ticket’s feed when the review ends.
@@ -396,7 +421,7 @@ The reference must be a clean recording at a known engine speed, or the score wi
 
 - `tests/run-tests.sh` covers the ticket runner with the existing fake `claude`: the full loop, fix rounds, blocking, the lock, two runners at once, reports, and merges with and without a conflict. No model calls.
 - It also covers the `climb` role’s permissions, the keep-the-best rule and the stop limits, with fake render and score commands.
-- All of it runs on Windows, macOS and Linux in CI, as today. Detached processes and worktree removal behave differently on Windows, so test those there first.
+- All of it runs on Windows, macOS and Linux in CI, as today. Detached processes and worktree removal behave differently on Windows, so test those there first. That includes stopping a ticket: the worker and everything it started must end.
 - Conversation can’t be covered by those tests. Check it by hand with a short list of phrases that should and shouldn’t start a ticket.
 
 * The panel’s file formats have sample files in the factory’s tests. The Herdr app can be built and tested against those samples without running a ticket.
@@ -434,6 +459,5 @@ Tickets 1 to 7 give the full coordinator workflow, 8 to 10 add the panel, and 11
 ## Open decisions
 
 - **Should directions also be posted as a comment on the issue?** Suggested: no, keep them in the run files, so the issue stays clean.
-- **Which engines by default?** Suggested: DeepSeek on OpenCode Go for `runner`, `implementer` and `climber`, and Sonnet for `reviewer`, `tester` and `climb_judge`.
 - **Should passing tickets merge without asking?** Suggested: yes, into the work branch only. Checks for a person still appear in the panel, and a failed one becomes a play-test fix. The other choice is an approve button for each merge.
 - **Where should the dashboard mod be kept?** Suggested: its own private repository before tickets 9 and 10, so changes can be undone. Build those two in an ordinary Claude Code session in the mod’s folder.
