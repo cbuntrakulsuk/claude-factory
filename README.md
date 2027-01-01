@@ -294,6 +294,16 @@ it yet.
   removed yet, that is tried again later.
 - The scheduler ends when nothing can go on. If it was ended early, `queue` or `resume` starts one that
   continues from the board.
+- The scheduler updates progress labels while tickets run. Once every ticket in a command has merged,
+  blocked or been skipped, a small implementer step handles the project's Docs instructions in a separate
+  worktree. Set the Docs section to `none` to skip it. The scheduler then sets final labels, comments on
+  blocked tickets and, with `close_done`, closes tested tickets with no human checks left. Use
+  `queue --parent 410 412 413` when 412 and 413 came from expanding 410. Repeat `--parent` for more
+  expanded parents. Only those parents are checked for closure once all their sub-issues are closed.
+  Docs and GitHub failures appear in the combined report at `.factory/runs/commands/<request>/report.md`.
+  Docs uses the same conflict resolution, fix review and suite comparison as a ticket. GitHub updates can
+  continue while the next ticket runs. On upgrade, the scheduler leaves completed commands from older
+  boards alone. It finishes commands that still had work in progress.
 
 ## Files a run writes
 

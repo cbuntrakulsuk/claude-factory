@@ -1,6 +1,6 @@
 // fake-gh.js: stands in for the gh CLI in the ticket runner's tests (FACTORY_GH_BIN).
 // It serves issues from $FAKE_GH/<number>.json: { number, title, body, parent? }, and adds every call to
-// $FAKE_GH/calls.txt. It knows only the two calls a runner may make; anything else fails.
+// $FAKE_GH/calls.txt. Only scheduler tests enable issue changes with FAKE_BOARD.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -19,4 +19,28 @@ if (args[0] === 'issue' && args[1] === 'view' && args[3] === '--json') {
   const found = issue(parent[1]);
   if (!found.parent) fail('gh: Not Found (HTTP 404)');
   console.log(found.parent);
+} else if (process.env.FAKE_BOARD && args[0] === 'issue') {
+  const n = args[2], found = issue(n);
+  if (args[1] === 'edit') {
+    if (found.waitForRelease) {
+      for (let i = 0; !fs.existsSync(path.join(folder, 'release')); i++) {
+        if (i === 100) fail('scheduler did not release the edit');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      }
+    }
+    if (found.reject) fail('label unavailable');
+    const values = flag => args.includes(flag) ? args[args.indexOf(flag) + 1].split(',') : [];
+    found.labels = found.labels.filter(l => !values('--remove-label').includes(l)).concat(values('--add-label'));
+  } else if (args[1] === 'comment') (found.comments ||= []).push(args[4]);
+  else if (args[1] === 'close') {
+    if (found.rejectClose) fail('closure denied');
+    found.state = 'closed';
+  }
+  else fail('unknown issue call');
+  fs.writeFileSync(path.join(folder, n + '.json'), JSON.stringify(found));
+  if (found.lost && args[1] === 'comment') fail('response lost');
+} else if (process.env.FAKE_BOARD && args[0] === 'api') {
+  const [, n, action] = args[1].match(/issues\/(\d+)\/(comments|sub_issues)$/);
+  const found = issue(n);
+  console.log(action === 'comments' ? (found.comments || []).join('\n') : JSON.stringify([found.children.map(issue)]));
 } else fail(`fake gh: not a call a runner may make: ${args.join(' ')}`);

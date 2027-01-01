@@ -209,7 +209,12 @@ fi
 # ---------------------------------------------------------------------------------------------
 # Step arguments
 # ---------------------------------------------------------------------------------------------
-[[ "$ticket" =~ ^[0-9]+$ ]] || die "--ticket must be an issue number"
+ticket_json=$ticket
+if [[ "$ticket" =~ ^docs-[a-zA-Z0-9_-]+$ && -n "$runs_arg" ]]; then
+  ticket_json="\"$ticket\""
+else
+  [[ "$ticket" =~ ^[0-9]+$ ]] || die "--ticket must be an issue number"
+fi
 [[ "$step" =~ ^[a-z]+(-[a-z]+)*(-[0-9]+)?$ ]] || die "--step must look like implement, review-1 or fix-2"
 case "$role" in
   implement) role_prompt=implementer; d_turns=200; d_timeout=60m ;;
@@ -585,7 +590,7 @@ if [ "$role" = suite ]; then
   ok=false
   [ "$automated_exit" != 0 ] || ok=true
   summary=$(printf '{"ok":%s,"ticket":%s,"step":"%s","role":"suite","commit":%s,"elapsed_s":%s,"automated_exit_code":%s,"automated_reused":%s,"automated_file":%s}' \
-    "$ok" "$ticket" "$step" "$(jstr "$head_sha")" $((SECONDS - started)) "$(jnum "$automated_exit")" "$automated_reused" \
+    "$ok" "$ticket_json" "$step" "$(jstr "$head_sha")" $((SECONDS - started)) "$(jnum "$automated_exit")" "$automated_reused" \
     "$(jstr "$run_dir_rel/$step.automated.txt")")
   printf '%s\n' "$summary" > "$summary_file"
   printf '%s\n' "$summary"
@@ -737,7 +742,7 @@ else status=error
 fi
 
 summary=$(printf '{"ok":%s,"status":"%s","ticket":%s,"step":"%s","role":"%s","engine":"%s","session_id":%s,"cost_usd":%s,"duration_ms":%s,"elapsed_s":%s,"num_turns":%s,"subtype":%s,"api_error_status":%s,"exit_code":%s,"result_file":%s,"log":%s,"automated_exit_code":%s,"automated_file":%s,"suite_baseline_file":%s}' \
-  "$ok" "$status" "$ticket" "$step" "$role" "$engine" "$(jopt "$session_id")" "$(jnum "$cost")" \
+  "$ok" "$status" "$ticket_json" "$step" "$role" "$engine" "$(jopt "$session_id")" "$(jnum "$cost")" \
   "$(jnum "$duration_ms")" "$elapsed" "$(jnum "$num_turns")" "$(jopt "$subtype")" "$(jnum "$api_status")" \
   "$exit_code" "$([ -n "$result_line" ] && jstr "$run_dir_rel/$step.result.json" || printf 'null')" \
   "$(jstr "$run_dir_rel/$step.jsonl")" "$(jnum "$automated_exit")" \

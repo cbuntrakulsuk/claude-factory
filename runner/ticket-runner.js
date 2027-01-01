@@ -401,7 +401,8 @@ async function mergeFix(at, kind, given, answer) {
 
     try {
       let ticketText = `Ticket #${at.ticket}: ${state.title}\n`;
-      try {
+      if (typeof at.ticket === 'string') ticketText = readText(path.join(at.folder, 'docs.task.md'));
+      else try {
         const ticket = issue(at, at.ticket, 'number,title,body');
         ticketText = `Ticket #${at.ticket}: ${ticket.title}\n\n${ticket.body}\n`;
       } catch (e) { log(`the ticket could not be read, so the fix goes without it: ${e.message}`); }
@@ -603,7 +604,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
     { from: state.base, unfinished: uncommitted(state.base) });
   // A simple ticket that turns out to be too much for the simple engines: for the rest of it, the complex ones.
   const escalate = (why) => {
-    save({ level: 'complex', escalated: true });
+    save({ level: 'complex', escalated: true, escalation_reason: why });
     tried(`Moved to the complex engines: ${why}`);
   };
   let done;
@@ -880,7 +881,7 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
   lock.removeStep(name);
 
   const summary = readJson(file('summary.json'));
-  const entry = { step: name, engine, status: summary ? summary.status : 'not started' };
+  const entry = { step: name, role, level: state.level, engine, status: summary ? summary.status : 'not started' };
   if (summary) for (const key of ['session_id', 'cost_usd', 'elapsed_s']) entry[key] = summary[key];
   save({ steps: [...state.steps, entry] });
   log(`${name}: ${entry.status}`);
@@ -895,7 +896,9 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
 // ---------------------------------------------------------------------------------------------
 // The launched process gets the same command as its caller, then the answer file.
 const [command, number, ...rest] = process.argv.slice(2);
-const ticket = /^[1-9]\d*$/.test(number || '') ? Number(number) : 0;
+const docsFix = (command === 'merge-fix' || (command === '_run' && rest[0] === 'merge-fix')) &&
+  /^docs-[a-zA-Z0-9_-]+$/.test(number || '');
+const ticket = docsFix ? number : /^[1-9]\d*$/.test(number || '') ? Number(number) : 0;
 const isSha = (text) => /^[0-9a-f]{40,64}$/.test(text);
 const isMergeFix = (args) => {
   if (args[args.length - 1] === '--fresh') args = args.slice(0, -1);

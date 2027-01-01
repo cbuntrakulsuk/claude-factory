@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scheduler.js and merge-ticket.js. run-tests.sh runs this too; on its own:
-# bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files|safety]. Without a part, all run side by side, each in a
+# bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files|safety|finish]. Without a part, all run side by side, each in a
 # project of its own. No model calls (see fake-claude.sh) and no GitHub (see fake-gh.js).
 
 # The checks are called through expect and wait_until.
@@ -10,9 +10,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
 if [ -z "$part" ]; then
   mkdir -p "$here/.tmp-scheduler"
-  for p in queue recover merge branch block usage files safety; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-scheduler/$p.txt" 2>&1 & pids="${pids-} $!"; done
+  for p in queue recover merge branch block usage files safety finish; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-scheduler/$p.txt" 2>&1 & pids="${pids-} $!"; done
   rc=0; for pid in $pids; do wait "$pid" || rc=1; done
-  for p in queue recover merge branch block usage files safety; do cat "$here/.tmp-scheduler/$p.txt"; done
+  for p in queue recover merge branch block usage files safety finish; do cat "$here/.tmp-scheduler/$p.txt"; done
   exit "$rc"
 fi
 scheduler="$here/../runner/scheduler.js"
@@ -89,7 +89,91 @@ finish() {
   [ "$fail" -eq 0 ]; exit
 }
 
+if [ "$part" = finish ]; then
+  export FAKE_BOARD=1
+  printf '{"close_done":true,"test_command":"bash suite.sh"}\n' > "$main/.factory/config.json"
+  printf '## Docs\n\nRecord the changes.\n' > "$main/.factory/project.md"
+  echo OldTest > "$main/fails.txt"; git_main add fails.txt
+  git_main commit -qam docs
+  cat > "$tmp/answers/docs-batch-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo docs > shared.txt
+  echo work > "$FAKE_MAIN/shared.txt"; git -C "$FAKE_MAIN" commit -qam concurrent
+else
+  printf 'work\ndocs\n' > shared.txt
+fi
+git add shared.txt; git commit -qm "Docs $call"
+answer="SUMMARY: documented.
+COMMIT: $(git rev-parse HEAD)"
+S
+  judge '' '\"OldTest\"' docs-batch
+  mkdir -p "$runs/status" "$runs/11"
+  echo '{"number":11,"labels":["ready-for-agent","factory:reviewing","keep"]}' > "$tmp/gh/11.json"
+  echo '{"labels":[],"lost":true,"reject":true}' > "$tmp/gh/12.json"
+  echo '{"children":[11]}' > "$tmp/gh/10.json"
+  echo '{"tested":true,"started":"2025","notes":["consolidate: helpers"],"steps":[{"engine":"fake","role":"implement","cost_usd":1,"elapsed_s":3}]}' > "$runs/11/state.json"
+  cat > "$board" <<'JSON'
+{"version":1,"commands":[{"id":"batch","tickets":[11,12],"expanded_parents":[10],"requested":"2025"},{"id":"legacy","tickets":[11]},{"id":"replaced","tickets":[11],"expanded_parents":[]}],
+"tickets":[{"ticket":11,"command":"batch","started":"2025","state":"merged","work_branch":"work","commit":"abcdef","title":"First"},
+{"ticket":12,"command":"batch","state":"blocked","branch":"factory/12","reason":"broken"}]}
+JSON
+  ask resume; wait_until idle
+  report="$runs/commands/batch/report.md"
+  expect "old failure judged for Docs" file_has "$tmp/out/calls.txt" 'docs-batch judge-failures'
+  expect "historical command skipped" is "$(get "$board" 's.commands[1].historical')" true
+  expect "another command cannot reuse this ticket" is "$(get "$board" '!!s.commands[2].report')" false
+  expect "Docs conflict resolved" file_has "$main/shared.txt" docs
+  expect "Docs resolution reviewed" file_has "$tmp/out/calls.txt" 'docs-batch reviewer'
+  expect "provider cost caveat" file_has "$report" 'Provider charges may differ'
+  expect "merged ticket in prompt" file_has "$tmp/out/docs-batch-implementer-1.stdin.txt" '#11 First'
+  expect "blocked ticket omitted" hasnt "$(cat "$tmp/out/docs-batch-implementer-1.stdin.txt")" '#12'
+  expect "done label" is "$(get "$tmp/gh/11.json" 's.labels.join()')" 'keep,factory:done'
+  expect "commit comment" file_has "$tmp/gh/11.json" abcdef
+  expect "expanded parent closed" is "$(get "$tmp/gh/10.json" 's.state')" closed
+  expect "failed GitHub action reported" file_has "$report" 'label unavailable'
+  expect "candidate reported" file_has "$report" 'consolidate: helpers'
+  expect "lost reply gives one comment" is "$(get "$tmp/gh/12.json" 's.comments.length')" 1
+  echo '{"children":[11,13],"state":"open"}' > "$tmp/gh/10.json"
+  echo '{"number":13,"state":"open"}' > "$tmp/gh/13.json"
+  node -e 'const f=process.argv[1], b=require(f); delete b.commands[0].report; delete b.commands[0].actions["close #10"]; delete b.commands[0].actions["comment #11"]; require("fs").writeFileSync(f,JSON.stringify(b))' "$board"
+  ask resume; wait_until idle
+  expect "new open child prevents stale parent closure" is "$(get "$tmp/gh/10.json" 's.state')" open
+  expect "restart gives one comment" is "$(get "$tmp/gh/11.json" 's.comments.length')" 1
+  expect "one Docs step and one fix" is "$(grep -c '^docs-batch implementer' "$tmp/out/calls.txt")" 2
+  echo 'FAKE_MODE=credit' > "$tmp/answers/docs-failure-implementer.sh"
+  node -e 'const f=process.argv[1], b=require(f); b.tickets[0].command="failure"; b.commands.push({id:"failure",tickets:[11],expanded_parents:[],requested:"2025"}); require("fs").writeFileSync(f,JSON.stringify(b))' "$board"
+  ask resume; wait_until idle
+  expect "Docs failure still gives a report" file_has "$runs/commands/failure/report.md" 'Docs: Failed'
+  echo '## Docs' > "$main/.factory/project.md"; echo none >> "$main/.factory/project.md"
+  echo '{"number":11,"labels":[],"rejectClose":true}' > "$tmp/gh/11.json"
+  mkdir -p "$runs/14"
+  echo '{"number":14,"labels":[]}' > "$tmp/gh/14.json"
+  echo '{"started":"2025","tested":true,"needs_human":["[QA] Start","[QA] Stop","[Design] Review"]}' > "$runs/14/state.json"
+  node -e 'const f=process.argv[1], b=require(f); b.tickets[0].command="checks";
+    b.tickets.push({...b.tickets[0],ticket:14}); b.commands.push({id:"checks",tickets:[11,14],expanded_parents:[],requested:"2025"});
+    require("fs").writeFileSync(f,JSON.stringify(b))' "$board"
+  ask resume; wait_until idle
+  report="$runs/commands/checks/report.md"
+  expect "failed closure explicit" file_has "$report" 'closure failed'
+  expect "checks grouped by owner" is "$(grep -cF '[QA]' "$report")" 1
+  expect "checks retain ticket number" file_has "$report" '#14 Stop'
+  finish
+fi
+
 if [ "$part" = queue ]; then
+  export FAKE_BOARD=1
+  echo '{"labels":[],"waitForRelease":true}' > "$tmp/gh/40.json"
+  node -e 'const fs=require("fs"), path=require("path"), s={main:process.cwd(),progressUpdates:new Map()};
+    const {progressLabels}=require(process.argv[1]);
+    progressLabels(s,{ticket:40,step:"implement"});
+    const folder=process.env.FAKE_GH;
+    const timer=setInterval(()=>{
+      if (fs.existsSync(path.join(folder,"calls.txt")) && fs.readFileSync(path.join(folder,"calls.txt"),"utf8").includes("issue edit 40")) {
+        fs.writeFileSync(path.join(folder,"release"),""); clearInterval(timer);
+      }
+    },20);
+    Promise.all(s.progressUpdates.values()).finally(()=>clearInterval(timer))' "$here/../runner/finish-command.js"
+  expect "scheduler can work while a GitHub edit waits" file_has "$tmp/gh/40.json" 'factory:implementing'
   issue 41 42 43
   printf '%s\n' "$hold" | before_work 41
 
@@ -106,12 +190,15 @@ if [ "$part" = queue ]; then
   first=$(get "$board" 's.tickets.find(t=>t.state=="running").ticket')
   if [ "$first" = 43 ]; then wait_until on 43 "merged null"; fi
   expect "the first ticket runs"         wait_until on 41 "running implement"
+  expect "progress label while running" wait_until file_has "$tmp/gh/41.json" 'factory:implementing'
+  expect "no final label while waiting" hasnt "$(cat "$tmp/gh/42.json")" 'factory:needs-human'
   expect "the next one waits for it"     is "$(ticket 42 't.state+" "+t.waits_for.tickets')" "waiting 41"
   ask queue 42 41
   expect "one scheduler answers"         is "$(get "$runs/scheduler.lock" 's.pid')" "$(node -pe 'JSON.parse(process.argv[1]).scheduler' "$out")"
   touch "$tmp/answers/41.go"
   expect "it ends when nothing is left"  wait_until idle
   expect "all are merged"                is "$(get "$board" 's.tickets.map(t=>t.ticket+t.state).sort().join()')" '41merged,42merged,43merged'
+  expect "light tickets need play-tests" file_has "$tmp/gh/41.json" 'factory:needs-human'
   expect "...each listed once"           is "$(get "$board" 's.commands.at(-1).already_on_board.join()')" '42,41'
   expect "one runner at a time"          is "$(grep -c 'starting a runner' "$runs/scheduler.log")" 3
   expect "only one scheduler ran"        is "$(grep -c 'started as process' "$runs/scheduler.log")" 1
@@ -242,6 +329,7 @@ S
   printf 'FAKE_MODE=credit\n' > "$tmp/answers/61-judge-failures.sh"
   ask queue 61 62; wait_until idle
   expect "the ticket ends as out of usage" is "$(ticket 61 't.state')" out_of_usage
+  expect "no command report yet" is "$(get "$board" '!!s.commands[0].report')" false
   expect "no other is started"           is "$(ticket 62 't.state+" "+t.waits_for.tickets')" 'waiting 61'
   judge '' '\"OldTest\"' 61; judge '' '\"OldTest\"' 62
   # Someone's check-merge still runs when the scheduler comes back.
