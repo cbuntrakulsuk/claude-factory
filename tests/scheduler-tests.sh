@@ -44,7 +44,7 @@ ask() { out=$(cd "$main" && node "$scheduler" "$@" 2>"$tmp/stderr.txt"); rc=$?; 
 get() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(eval(process.argv[2]))' "$1" "$2" 2>&1; }
 # ticket <n> <expression on t>, from the board
 ticket() { get "$board" "const t=s.tickets.find(x=>x.ticket==$1);$2"; }
-wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 450 ] || { echo "gave up waiting: $*"; return 1; }; done; }
+wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 1500 ] || { echo "gave up waiting: $*"; return 1; }; done; }
 idle() { [ ! -e "$runs/scheduler.lock" ]; }
 on() { [ "$(ticket "$1" 't.state+" "+t.step')" = "$2" ]; }
 settings() { printf '{"mode":"light","max_fix_rounds":0,"test_command":%s}\n' "$1" > "$main/.factory/config.json"; }

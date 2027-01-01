@@ -8,6 +8,8 @@
   never touched. `scheduler.js resume` goes on with what is left. `/factory:run` doesn't use it yet.
 - `ticket-runner.js start <ticket> --branch <branch>`: start from a branch that isn't checked out.
 - `run-step.sh --role suite`: only run the test suite, with no worker.
+- On Windows, ending a step with `taskkill /T` no longer leaves programs running that its worker had
+  started. A step that times out while its worker is still starting keeps its "timed out" note.
 - `runner/ticket-runner.js start <ticket>`: take one ticket through implement, review and test in the
   background, in its own git worktree, ending in a short report. It goes on after the session that
   started it closes. `/factory:run` doesn't use it yet.

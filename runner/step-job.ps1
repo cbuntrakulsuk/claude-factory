@@ -10,7 +10,8 @@
 # its process is already open here, so its id can't have become another program's. (Its end of stdin
 # closing isn't enough: a runner killed just as it starts a command leaves a copy of itself, stuck,
 # that can hold it open.)
-# Exits with the script's exit code. What the script left running then keeps running.
+# Exits with the script's exit code. What the script left running then keeps running
+# (after a failure: once the runner has been seen to go on for 2 s).
 param([string]$Bash, [string]$Script, [int]$Runner)
 $ErrorActionPreference = 'Stop'
 try {
@@ -56,5 +57,8 @@ $child = [Diagnostics.Process]::Start($start)
 $child.StandardInput.Close()
 $closed = $stdin.ReadAsync($byte, 0, 1)
 while (-not $child.WaitForExit(100)) { if ($closed.IsCompleted -or $runnerProcess.HasExited) { exit 1 } }
+# A failed script may be the first to go of a tree that is being killed (taskkill /T), with this process
+# and the runner next. Only when the runner is still there after a while has the script ended by itself.
+if ($child.ExitCode -ne 0 -and ($closed.Wait(2000) -or $runnerProcess.HasExited)) { exit 1 }
 $api::EndWithUs($job, $false)
 exit $child.ExitCode

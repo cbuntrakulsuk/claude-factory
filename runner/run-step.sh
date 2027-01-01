@@ -662,8 +662,9 @@ timed_out=false
 while kill -0 "$pid" 2>/dev/null; do
   if [ $((SECONDS - started)) -ge "$timeout_s" ]; then
     timed_out=true
-    printf 'run-step: timed out after %ss; stopping the step\n' "$timeout_s" >> "$err"
     end_child
+    # Not before: a worker still starting would empty the file as it opens it.
+    printf 'run-step: timed out after %ss; stopped the step\n' "$timeout_s" >> "$err"
     break
   fi
   pause 2

@@ -153,7 +153,8 @@ if [ -r "/proc/$$/winpid" ]; then
   FAKE_MODE=tree start_case windows --step fix-14 --role fix --engine sonnet
   FAKE_MODE=tree start_case windows-tree --step fix-15 --role fix --engine sonnet
   FAKE_MODE=tree start_case job-killed --step fix-19 --role fix --engine sonnet
-  cases="$cases windows windows-tree job-killed"
+  FAKE_MODE=tree start_case child-first --step fix-24 --role fix --engine sonnet
+  cases="$cases windows windows-tree job-killed child-first"
 fi
 # These three are ended while they are starting things, before the others are waited for.
 i=0; while [ ! -f "$tmp/start-term/starting" ] || [ ! -f "$tmp/start-kill/starting" ]; do
@@ -177,10 +178,18 @@ if [ -r "/proc/$$/winpid" ]; then
   node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[8]}/winpid")"
   taskkill //F //T //PID "$(cat "/proc/${runner_pids[9]}/winpid")" > /dev/null 2>&1
   # The process that holds the job: the one PowerShell this runner started.
-  for d in /proc/[0-9]*; do
-    [ "$(cat "$d/ppid")" = "${runner_pids[10]}" ] && grep -qa step-job.ps1 "$d/cmdline" &&
-      taskkill //F //PID "$(cat "$d/winpid")" > /dev/null
-  done
+  job_of() { # job_of <runner>
+    local d
+    for d in /proc/[0-9]*; do
+      if [ "$(cat "$d/ppid")" = "$1" ] && grep -qa step-job.ps1 "$d/cmdline"; then cat "$d/winpid"; fi
+    done; }
+  taskkill //F //PID "$(job_of "${runner_pids[10]}")" > /dev/null
+  # taskkill //T can get to the worker well before the process that holds the job. That order, slowed down.
+  powershell.exe -NoProfile -Command "\$job = $(job_of "${runner_pids[11]}")
+    Get-CimInstance Win32_Process -Filter \"ParentProcessId=\$job\" | Where-Object Name -ne conhost.exe |
+      ForEach-Object { Stop-Process -Force -Id \$_.ProcessId; \$_.Name }
+    Start-Sleep -Milliseconds 500
+    Stop-Process -Force -Id \$job, $(cat "/proc/${runner_pids[11]}/winpid")" > "$tmp/child-first/killed.txt"
 fi
 wait "${runner_pids[0]}"; rc=$?
 wait
