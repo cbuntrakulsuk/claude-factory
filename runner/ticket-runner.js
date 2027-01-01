@@ -345,12 +345,17 @@ async function takeThrough(at, settings, state, save, lock, log) {
     },
     note: (text) => { state.problems.push(text); log(text); },
   };
-  // Settles state.suite from a step's run of it. The result at the ticket's starting commit, when one was
-  // kept, tells which failures are new.
+  // The suite's result at the ticket's starting commit, when one was kept, tells which failures are new.
+  // It is copied to the ticket's folder, as a worker may not read outside that and its worktree.
+  const baseline = readText(path.join(at.runs, 'suite', `${state.base}.txt`)) || null;
+  const baselineFile = path.join(at.folder, 'baseline.automated.txt');
+  locks.remove(baselineFile);
+  if (baseline !== null) fs.writeFileSync(baselineFile, baseline);
+
+  // Settles state.suite from a step's run of it.
   const settleSuite = async (summary) => {
     const suite = suiteResult(summary);
     if (suite !== 'fail') return save({ suite, suite_reason: suite === 'pass' ? 'every test passed' : null });
-    const baseline = readText(path.join(at.runs, 'suite', `${state.base}.txt`)) || null;
     save(await judgments.failures(judge, { baseline, output: readText(summary.automated_file), outputFile: summary.automated_file }));
     return log(`suite: ${state.suite} (${state.suite_reason})`);
   };
@@ -386,7 +391,10 @@ async function takeThrough(at, settings, state, save, lock, log) {
     `Ticket #${at.ticket}: ${ticket.title}. Commits BASE..HEAD, BASE = ${state.base}.\n\n` +
     `WHAT TO TEST:\n${done.section('WHAT TO TEST').join('\n')}\n` +
     (state.suite_old_failures.length ? `\nThese failures of the automated tests were there before this ticket. Treat them as known failures:\n${
-      state.suite_old_failures.map((f) => `- ${f}`).join('\n')}\n` : ''), suite ? ['--pretest', suite] : []);
+      state.suite_old_failures.map((f) => `- ${f}`).join('\n')}\n` : '') +
+    // The suite timed out after implement, so the tester sees its failures before they are judged.
+    (suite && state.suite !== 'pass' && baseline !== null ? `\nThe automated tests' output at BASE is in ${
+      slashes(baselineFile)}. A failure that is also in there was there before this ticket: treat it as a known failure.\n` : ''), suite ? ['--pretest', suite] : []);
 
   const failures = [];
   const check = async (one) => { try { await readVerdict(state, save, settleSuite, await one()); } catch (e) { failures.push(e); } };
@@ -404,10 +412,10 @@ async function takeThrough(at, settings, state, save, lock, log) {
   }
 }
 
-// A role can have one engine for each level of ticket.
+// A role can have one engine for each level of ticket. Without one for simple tickets, the complex one does.
 function engineFor(settings, role, level) {
   const engine = (settings.roles || {})[role];
-  const name = engine && typeof engine === 'object' ? engine[level || 'complex'] : engine;
+  const name = engine && typeof engine === 'object' ? engine[level] || engine.complex : engine;
   if (!name) throw new Blocked(`no engine is set for the ${role}`);
   return name;
 }
@@ -516,6 +524,9 @@ function reportText(at, state) {
   const checks = state.tested ? state.needs_human : state.what_to_test;
   const problems = [...state.problems];
   if (isDone && !/^(pass|not run \(no test command\))$/.test(state.suite)) problems.push(`The test suite: ${state.suite}`);
+  if (state.suite === 'pass' && state.suite_old_failures.length) {
+    problems.push(`The test suite still fails, as before this ticket: ${state.suite_old_failures.join('; ')}`);
+  }
   problems.push(...state.notes.map((n) => `From the implementer: ${n}`));
   return [
     cut(`# #${state.ticket} ${state.title}: ${state.status}`, 120), '',

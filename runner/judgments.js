@@ -32,11 +32,15 @@ function careful(judge, choice, why) {
   return `no usable answer from the runner engine twice; careful choice (${why})`;
 }
 const hasLabel = (ticket, name) => (ticket.labels || []).some((l) => l.name === name);
-// Long text, without its middle: names come first in some output, and the totals last.
-function cut(long, length = 60000) {
-  if (long.length <= length) return long;
+// Long text, without its middle: names come first in some output, and the totals last. Of the middle, the
+// lines that look like failures are kept, up to a limit; complete says whether all of those are in.
+const FAILURE_LINE = /fail|error|exception|panic|not ok|[✗✕✖×]/i;
+function cut(long, length = 60000, most = 30000) {
+  if (long.length <= length) return { text: long, complete: true };
   const head = Math.floor(length / 4), tail = length - head;
-  return `${long.slice(0, head)}\n[... ${long.length - length} characters left out ...]\n${long.slice(-tail)}`;
+  const lines = long.slice(head, -tail).split(/\r?\n/).filter((l) => FAILURE_LINE.test(l)).join('\n');
+  return { complete: lines.length <= most, text: `${long.slice(0, head)}\n[... ${long.length - length} characters left out, except ` +
+    `these lines ...]\n${lines.slice(0, most)}\n[... the end of the output follows ...]\n${long.slice(-tail)}` };
 }
 const ticketText = (ticket) => `Ticket #${ticket.number}: ${ticket.title}\n` +
   `Labels: ${(ticket.labels || []).map((l) => l.name).join(', ') || 'none'}\n\n${ticket.body}`;
@@ -87,7 +91,7 @@ async function testing(judge, settings, ticket, { whatToTest, changed }) {
     if (hasLabel(ticket, name)) return { tested, test_reason: `label ${name}` };
   }
   const material = `${ticketText(ticket)}\n\nWHAT TO TEST:\n${whatToTest.join('\n') || '(the implementer gave no list)'}\n\n` +
-    `CHANGED FILES:\n${cut(changed)}`;
+    `CHANGED FILES:\n${cut(changed).text}`;
   const { answer, why } = await answerTo(judge, { question: 'testing', rules: TESTING_RULES, material,
     schema: shape({ tested: { type: 'boolean' } }), valid: (a) => typeof a.tested === 'boolean' });
   return answer ? { tested: answer.tested, test_reason: answer.reason }
@@ -114,7 +118,8 @@ failure belongs in one of the two lists.`;
 async function failures(judge, { output, baseline, outputFile }) {
   const names = { type: 'array', items: text };
   const areNames = (list) => Array.isArray(list) && list.every(isText);
-  const material = `OUTPUT:\n${cut(output)}${baseline === null ? '' : `\n\n---\n\nBASELINE:\n${cut(baseline)}`}`;
+  const sent = cut(output);
+  const material = `OUTPUT:\n${sent.text}${baseline === null ? '' : `\n\n---\n\nBASELINE:\n${cut(baseline).text}`}`;
   const { answer, why } = await answerTo(judge, { question: 'failures', rules: failureRules(baseline !== null), material,
     schema: shape({ new_failures: names, old_failures: names }),
     valid: (a) => areNames(a.new_failures) && areNames(a.old_failures) && a.new_failures.length + a.old_failures.length > 0 });
@@ -122,7 +127,9 @@ async function failures(judge, { output, baseline, outputFile }) {
     return { suite: 'fail', suite_failures: [`The suite's failures, all taken as new: see ${outputFile}`], suite_old_failures: [],
       suite_reason: careful(judge, "the suite's failures count as new", why) };
   }
-  return { suite: answer.new_failures.length ? 'fail' : 'pass', suite_failures: answer.new_failures,
+  const added = [...answer.new_failures,
+    ...(sent.complete ? [] : [`The output is too long to judge whole, so it counts as having a new failure: see ${outputFile}`])];
+  return { suite: added.length ? 'fail' : 'pass', suite_failures: added,
     suite_old_failures: answer.old_failures, suite_reason: answer.reason };
 }
 

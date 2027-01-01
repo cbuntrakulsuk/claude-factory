@@ -73,9 +73,10 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles (the fixer too, when set, and the runner), at both levels (leave out the tester in light mode; check it in
+- Every engine named in SETTINGS roles (the fixer too, when set), at both levels (leave out the tester in light mode; check it in
   auto mode), and in the fallback map entries those engines can reach, passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
+  Check `roles.runner` the same way, but only show its problem and go on: this command doesn't use it yet.
 - Every command under **Preflight** in project.md succeeds.
 - `git status --short`. If anything is uncommitted, show the list and ask once whether to go on. Workers
   stage only their own files, so those changes stay out of their commits.

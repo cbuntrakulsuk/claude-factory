@@ -74,7 +74,9 @@ ticket 26 '{"name":"factory:simple"},{"name":"factory:complex"}'; ticket 27
 settings "{$levels,\"mode\":\"light\"}"
 start 21 22 23 24 25 26
 settings '{"mode":"light"}'; start 27
-wait_done 21 22 23 24 25 26 27
+ticket 28 '{"name":"factory:simple"}'
+settings '{"mode":"light","roles":{"reviewer":{"complex":"opus"}}}'; start 28
+wait_done 21 22 23 24 25 26 27 28
 expect "simple: the simple engine"       is "$(state 21 's.level+" "+s.steps.find(x=>x.step=="implement").engine')" 'simple haiku'
 expect "...with the reason"              is "$(state 21 's.level_reason')" 'one number to tune'
 expect "asked on the default engine"     is "$(state 21 's.steps.find(x=>x.step=="level-1").engine')" sonnet
@@ -93,6 +95,7 @@ expect "...with no call"                 is "$(calls 25 judge-level)" 0
 expect "both labels: complex"            is "$(state 26 's.level')" complex
 expect "no role has levels: no call"     is "$(calls 27 judge-level)" 0
 expect "...and no level"                 is "$(state 27 's.level+", "+s.level_reason')" 'null, no role has an engine per level'
+expect "no engine for simple: the complex one" is "$(state 28 's.status+" "+s.steps.find(x=>x.step=="review-1").engine')" 'done opus'
 
 echo "Test or not"
 answer 31-judge-testing 'structured="{\"tested\":false,\"reason\":\"all steps are about looks\"}"'
@@ -137,15 +140,24 @@ answer 42-judge-failures 'structured="{\"new_failures\":[\"SomeTest: expected 1\
 # test step, as it ran out of time after implement.
 answer 44-judge-failures 'structured="{\"new_failures\":[],\"old_failures\":[],\"reason\":\"all fine\"}"'
 answer 48-judge-failures 'structured="{\"new_failures\":[\"SomeTest: expected 1\"],\"old_failures\":[],\"reason\":\"new\"}"'
+# 49: as 48, but with a kept result. 50, 51: output too long to send whole, with failures in its middle.
+long() { # long <name> <lines in the middle>: an implementer whose suite prints that
+  { printf '%s\n' "{ seq 1 20000; $2; seq 1 20000; } > suite-out.txt; git add suite-out.txt"; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/$1-implementer.sh"
+}
+ticket 49; cp "$tmp/breaks.sh" "$tmp/answers/49-implementer.sh"
+ticket 50; long 50 'echo "FAIL HiddenTest: expected 1"'
+ticket 51; long 51 'seq -f "error number %.0f, one of very many" 1 5000'
+for n in 49 50 51; do answer "$n-judge-failures" "$old"; done
 suite='test ! -f suite-out.txt || { cat suite-out.txt; exit 1; }'
 with_suite() { settings "{\"mode\":\"$1\",\"test_command\":\"$2\"}"; }
-with_suite light "$suite"; start 41 42 43 44 47
+with_suite light "$suite"; start 41 42 43 44 47 50 51
 with_suite full "if [ ! -f ../48-again ]; then touch ../48-again; exit 124; fi; $suite"; start 48
 # From here tickets start at a commit whose suite result is kept.
 git -C "$main" commit -q --allow-empty -m two; mkdir -p "$runs/suite"
 printf 'exit code: 1\nBaselineTest: was already broken\n' > "$runs/suite/$(git -C "$main" rev-parse HEAD).txt"
 with_suite full "$suite"; start 45
-wait_done 41 42 43 44 45 47 48
+with_suite full "if [ ! -f ../49-again ]; then touch ../49-again; exit 124; fi; $suite"; start 49
+wait_done 41 42 43 44 45 47 48 49 50 51
 failures='s.status+" "+s.suite+" "+s.suite_failures.join()'
 expect "already there: the suite counts as passed" is "$(state 41 "$failures")" 'done pass '
 expect "...with the reason"              is "$(state 41 's.suite_reason')" 'SomeTest failed before'
@@ -164,6 +176,11 @@ expect "a kept result: compared with it" file_has "$(asked 45 failures)" 'Baseli
 expect "...not with the known failures"  file_hasnt "$(asked 45 failures)" 'known failures listed under **Testing**'
 expect "judged once for a commit"        is "$(state 45 "$failures") $(calls 45 judge-failures)" 'done pass  1'
 expect "the tester is told"              file_has "$tmp/out/45-tester.stdin.txt" '- SomeTest: expected 1'
+expect "not judged yet: the tester gets the kept result" file_has "$tmp/out/49-tester.stdin.txt" "/runs/49/baseline.automated.txt"
+expect "...in a folder it may read"      file_has "$runs/49/baseline.automated.txt" 'BaselineTest: was already broken'
+expect "the report names old failures"   file_has "$runs/41/report.md" 'still fails, as before this ticket: SomeTest: expected 1'
+expect "long output: its failure lines are sent" file_has "$(asked 50 failures)" 'FAIL HiddenTest: expected 1'
+expect "...too many to send: taken as new" is "$(state 51 's.status+" "+s.suite+" "+s.suite_failures.length')" 'blocked fail 1'
 expect "first failing in the test step"  is "$(state 48 "$failures") $(calls 48 judge-failures)" 'blocked fail SomeTest: expected 1 1'
 
 printf '\n%s judgment tests passed, %s failed\n' "$pass" "$fail"

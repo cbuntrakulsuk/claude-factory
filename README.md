@@ -263,6 +263,7 @@ merges, pushes, or changes anything on GitHub.
   <ticket>/<step>.result.json    final result event; its "result" is the step's answer
   <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
   <ticket>/state.json            background runner: where the ticket is
+  <ticket>/baseline.automated.txt  background runner: the suite at the starting commit, when it was kept
   <ticket>/report.md             background runner: the result
   <ticket>/runner.lock           background runner: its process id and start time, while it runs
   <ticket>/runner.log            background runner: what it did
