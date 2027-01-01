@@ -86,9 +86,9 @@ expect "an engine is refused"            is "$rc" 2
 expect "no worker ran"                   is "$(calls 31 implementer)" 1
 tree 31 reset -q --hard "$sha"
 
-echo "The runner judges the suite after a merge"
+echo "The runner judges the suite after a merge, and fixes a new failure"
 asked=$(calls 31 judge-failures)
-run check-merge 31 merge-1 "$base"; ended 31
+run merge-fix 31 failures merge-1 "$base"; ended 31
 expect "the commit it judged already: nothing new" is "$(state 31 's.merge.status+" "+s.merge.commit+" "+s.merge.suite_old_failures')" "clean $sha OldTest"
 expect "...without asking again"         is "$(calls 31 judge-failures)" "$asked"
 echo more > "$main/more.txt"; git_main add more.txt; git_main commit -qm more
@@ -97,21 +97,57 @@ printf 'exit code: 1\nOldTest as it fails on the work branch\n' > "$runs/suite/$
 tree 31 merge -q --no-edit work
 suite_step 31 merge-5 "cat fails.txt; exit 1"
 judge '\"NewTest\"' '\"OldTest\"'
-run check-merge 31 merge-5 "$work"
+cat > "$tmp/answers/31-implementer.sh" <<'S'
+echo "fixed $call" > fix-merge-fixed.txt; git add fix-merge-fixed.txt; git commit -qm "Fix the new failure (#$ticket)"
+answer="SUMMARY: Fixed the new failure.
+COMMIT: $(git rev-parse HEAD)"
+S
+run merge-fix 31 failures merge-5 "$work"
 expect "it answers as start does"        has "$out" '"ok":true,"ticket":31'
 ended 31
-expect "a new failure is reported"       is "$(state 31 's.merge.status+" "+s.merge.suite_failures+" "+s.merge.step')" "new_failures NewTest merge-5"
+expect "a new failure becomes a fix step" is "$(state 31 's.merge.status+" "+s.merge.suite_failures+" "+s.merge.step')" "fixed NewTest merge-5"
+expect "...that does not count as a fix round" is "$(state 31 's.merge_tries+" "+s.fix_rounds')" "1 0"
 expect "...and the ticket stays done"    is "$(state 31 's.status')" "done"
+expect "...its fix task names the failure" file_has "$runs/31/fix-merge-1.task.md" 'NewTest'
+expect "...its review is a fix review"   file_has "$tmp/out/31-reviewer-2.stdin.txt" 'This is a fix review'
 expect "...judged from the merge's output" file_has "$tmp/out/31-judge-failures.stdin.txt" 'OldTest'
 expect "...against the work branch's"    file_has "$tmp/out/31-judge-failures.stdin.txt" 'as it fails on the work branch'
 judge '' '\"OldTest\"'
-run check-merge 31 merge-5 "$work"; ended 31
+run merge-fix 31 failures merge-5 "$work"; ended 31
 expect "only old ones: nothing new"      is "$(state 31 's.merge.status')" clean
 printf 'FAKE_MODE=credit\n' > "$tmp/answers/judge-failures.sh"
-run check-merge 31 merge-5 "$work"; ended 31
+run merge-fix 31 failures merge-5 "$work"; ended 31
 expect "no engine left: says so"         is "$(state 31 's.merge.status+" "+s.merge.out_of_usage.engine')" "out_of_usage sonnet"
-run check-merge 32 merge-1 "$work"
+run merge-fix 32 failures merge-1 "$work"
 expect "a ticket that isn't done is refused" has "$out" 'ticket #32 is not done'
+
+echo "A conflict is left in progress for the runner to resolve and review"
+printf '{"roles":{"runner":"sonnet"},"mode":"light","test_command":null}\n' > "$main/.factory/config.json"
+printf '{"number":33,"title":"Ticket 33","body":"Do the thing.","labels":[]}\n' > "$tmp/gh/33.json"
+run start 33 --branch work
+ended 33
+expect "ticket 33 is done"               is "$(state 33 's.status')" done
+echo theirs > "$main/work-33.txt"; git_main add work-33.txt; git_main commit -qm "Another ticket"
+w33=$(git_main rev-parse HEAD)
+tree 33 merge -q --no-edit work > /dev/null 2>&1
+expect "the merge stopped on a conflict" is "$(git -C "$main/.factory/worktrees/33" rev-parse --verify --quiet MERGE_HEAD)" "$w33"
+cat > "$tmp/answers/33-implementer.sh" <<'S'
+echo resolved > "work-$ticket.txt"; git add "work-$ticket.txt"; git commit -q --no-edit
+answer="SUMMARY: Resolved the conflict in work-$ticket.txt.
+COMMIT: $(git rev-parse HEAD)"
+S
+run merge-fix 33 conflict "$w33"; ended 33
+expect "it answers as start does"        has "$out" '"ok":true,"ticket":33'
+expect "the conflict is fixed and reviewed" is "$(state 33 's.merge.status+" "+s.merge.kind+" "+s.merge.files.join()+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed conflict work-33.txt 1 0'
+expect "...with no judgment needed"      is "$(calls 33 judge-failures)" 0
+expect "...the ticket stays done"        is "$(state 33 's.status')" done
+expect "...the fix task names the file"  file_has "$runs/33/fix-merge-1.task.md" 'work-33.txt'
+expect "...and how to finish the merge"  file_has "$runs/33/fix-merge-1.task.md" 'git commit --no-edit'
+expect "...the merge commit was recorded" is "$(state 33 's.merge.merge_commit')" "$(tree 33 rev-parse HEAD)"
+expect "...and the conflict base too"    is "$(state 33 's.merge.conflict_base')" "$(tree 33 rev-parse HEAD^1)"
+expect "...the review is a conflict review" file_has "$tmp/out/33-reviewer-2.stdin.txt" 'conflict fix review'
+expect "...naming the merge commit"      file_has "$tmp/out/33-reviewer-2.stdin.txt" "MERGE: $(tree 33 rev-parse HEAD)"
+expect "...and the fix resolved the file" is "$(tree 33 show HEAD:work-33.txt)" resolved
 
 printf '\n%s merge tests passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

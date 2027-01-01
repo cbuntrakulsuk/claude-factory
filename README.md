@@ -276,9 +276,13 @@ it yet.
   `test_command` runs there. Then the work branch moves forward to exactly the commit that was tested, also
   when you have another branch checked out. If it moved meanwhile, the merge starts over. Without a
   `test_command` the ticket is merged without a suite run, and its report says so. Nothing is pushed.
-- **A failing suite** goes to the ticket's runner, which says whether any failure is new. A new one, or a
-  conflict, blocks the ticket and leaves the work branch as it was. If you fix it in the ticket's worktree and
-  commit, `queue` that ticket again: only its merge is done again.
+- **A conflict or a new failure** goes back to the ticket's runner, in the ticket's worktree. It says which
+  suite failures are new; failures already on the work branch don't stop the merge. For a conflict it runs a
+  fix step that resolves the conflicting files and finishes the merge commit; new failures go to a fix step
+  too. The fix is then reviewed: the review covers only the fix's own commits and, for a conflict, how it was
+  resolved, not other tickets' work the merge brought in. These tries don't count toward `max_fix_rounds`;
+  after two failed tries the ticket is blocked and the work branch is left as it was. If you fix it in the
+  ticket's worktree and commit, `queue` that ticket again: only its merge is done again.
 - **Out of usage**, with no `fallback` left: no other ticket is started. `scheduler.js resume` goes on.
 - **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
   Commit or move them, then run `scheduler.js resume`.

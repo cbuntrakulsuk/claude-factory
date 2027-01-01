@@ -3,7 +3,8 @@
 //
 // Usage (from the project's main folder):
 //   node ticket-runner.js start <ticket> [--branch <work branch>]
-//   node ticket-runner.js check-merge <ticket> <step> <work commit>     (for the scheduler, see below)
+//   node ticket-runner.js merge-fix <ticket> failures <step> <work commit>     (for the scheduler, see below)
+//   node ticket-runner.js merge-fix <ticket> conflict <work commit>            (for the scheduler, see below)
 //
 // It starts the runner, a process of its own that goes on when the session that started it closes, and
 // prints one JSON line once the runner has the ticket:
@@ -23,11 +24,16 @@
 // It ends as done, as blocked, or as out_of_usage when no fallback is left, which can go on later. It only
 // reads from GitHub, and never merges or removes its worktree or branch.
 //
-// check-merge: the scheduler brought the work branch, at <work commit>, into a done ticket's branch and the
-// suite fails there; <step> is that run of it (run-step.sh --role suite). The runner says which failures are
-// new, in state.json's `merge`: { step, commit, status, suite_failures, suite_old_failures, suite_reason,
-// out_of_usage }, with status checking, then clean (nothing new), new_failures or out_of_usage. It starts and
-// answers like `start`; the result is there once runner.lock is gone.
+// merge-fix: the scheduler hit a problem merging the work branch into a done ticket's branch, in the
+// ticket's worktree. failures: the suite failed there after the merge; <step> is that run of it
+// (run-step.sh --role suite). conflict: the merge stopped on conflicts, which are left in progress.
+// The runner says which failures are new, fixes a conflict or new failures with a fix step, has the fix
+// reviewed, and records the result in state.json's `merge`: { kind, step, commit, status, files,
+// suite_failures, suite_old_failures, suite_reason, problems, reason, out_of_usage, conflict_base,
+// merge_commit }, with status checking, then clean (nothing new), fixed (ready to merge again), blocked or
+// out_of_usage. Tries are counted in state.merge_tries, not max_fix_rounds; after two failed tries the
+// ticket is blocked. The fix review covers only the fix's own commits and, for a conflict, how the
+// conflict was resolved. It starts and answers like `start`; the result is there once runner.lock is gone.
 //
 // Writes, under .factory/runs/<ticket>/, beside each step's own files (see run-step.sh):
 //   state.json         where the ticket is; replaced whole after every step
@@ -205,7 +211,7 @@ async function work(at, branch, answer, warning) {
       mode: settings.mode, level: null, level_reason: null, escalated: false, tested: null, test_reason: null,
       suite: null, suite_failures: [], suite_old_failures: [], suite_reason: null, steps: [], summary: [], what_to_test: [], needs_human: [],
       implement_session: null, fix_rounds: 0, fix_base: null, fix_problems: null, to_test: [], passed: [], review_problems: [], test_failures: [],
-      tried: [], engines_out: [], out_of_usage: null, merge: null, notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
+      tried: [], engines_out: [], out_of_usage: null, merge: null, merge_tries: 0, notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
     const save = saver(at, state);
     locks.remove(at.report);
     save({});
@@ -240,43 +246,239 @@ async function work(at, branch, answer, warning) {
   } finally { lock.release(); }
 }
 
-// Which failures of the suite a merge brought.
-async function checkMerge(at, stepName, workCommit, answer) {
+const MAX_MERGE_TRIES = 2;
+
+// What is wrong with the result of an implement or fix step that began at the commit `from`: null, or why
+// it isn't finished and what to ask its worker.
+function uncommittedIn(at, save) {
+  const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+  return (from) => (result) => {
+    const now = head(), on = git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+    const said = (/\b[0-9a-f]{7,40}\b/.exec(result.section('COMMIT')[0] || '') || [])[0];
+    if (on !== at.branch) throw new Blocked(`${result.name} left the worktree on ${on || 'no branch'} instead of ${at.branch}`);
+    if (now === from) return { why: 'ended without a commit', ask: 'You ended without committing. Finish and commit the ticket, then end with the final message.\n' };
+    save({ commit: now });
+    return said && now.startsWith(said) ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`, usable: true,
+      ask: `Your final message's COMMIT line doesn't name this branch's last commit, ${now}. Commit anything of yours that isn't yet, then ` +
+        'end with the whole final message again (SUMMARY / WHAT TO TEST / NOTES / COMMIT).\n' };
+  };
+}
+// For a fix step that finishes a merge: also check that the merge is concluded, not left in progress.
+function finishMerge(at, uncommitted, from) {
+  return (result) => {
+    const wrong = uncommitted(from)(result);
+    if (wrong) return wrong;
+    if (git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok) {
+      return { why: 'left the merge unfinished', ask: 'The merge is not finished. Resolve the remaining conflicts, ' +
+        'stage them with git add, then finish the merge with git commit --no-edit and end with the whole final message again.\n' };
+    }
+    return null;
+  };
+}
+const unmergedFiles = (at) => git(at.worktree, 'diff', '--name-only', '--diff-filter=U').out.split('\n').filter(Boolean);
+
+const conflictTask = (ticketText, workBranch, branch, files, previous) => `${ticketText}
+The work branch ${workBranch} was merged into ${branch}, and git stopped on conflicts in:
+${files.map((f) => `- ${f}`).join('\n')}
+
+The merge is in progress in this worktree. Resolve the conflicts in those files, keeping what the ticket needs
+and what the work branch needs, and leave no conflict markers. Stage each resolved file with \`git add <file>\`,
+then finish the merge with \`git commit --no-edit\` (do not abort the merge; git merge is not allowed here).
+${previous}
+End with the final message (SUMMARY / WHAT TO TEST / NOTES / COMMIT); COMMIT names the merge commit you finish.
+`;
+const conflictFollowUpTask = (ticketText, workBranch, branch, files, mergeCommit, problems) => `${ticketText}
+The work branch ${workBranch} was already merged into ${branch} in merge commit ${mergeCommit}, resolving the
+conflict in ${files.join(', ')}. Its fix review found problems that must now be fixed with a new commit (do not
+rewrite the merge commit):
+
+${bullets(problems)}
+
+Fix them in this worktree, commit, and end with the final message (SUMMARY / WHAT TO TEST / NOTES / COMMIT).
+`;
+const failuresTask = (ticketText, workBranch, branch, outputFile, failures, previous) => `${ticketText}
+The work branch ${workBranch} was merged into ${branch}, and the test suite failed after the merge with these
+new failures (ones the work branch did not have):
+
+${bullets(failures)}
+
+The full suite output is in ${outputFile}.
+
+Fix these failures in this worktree without undoing the merge, commit, and end with the final message
+(SUMMARY / WHAT TO TEST / NOTES / COMMIT).
+${previous}`;
+const conflictReviewTask = (ticketText, workBranch, conflictBase, mergeCommit, files, problems) => `${ticketText}
+BASE: ${conflictBase}
+MERGE: ${mergeCommit}
+
+This is a conflict fix review. The work branch ${workBranch} was merged into this branch in merge commit
+${mergeCommit}, and the conflicts in ${files.join(', ')} were resolved.
+
+Review only how those conflicts were resolved: \`git diff BASE..HEAD -- ${files.map((f) => `'${f}'`).join(' ')}\`,
+and the fix's own commits after the merge commit: \`git log --oneline MERGE..HEAD\` and \`git diff MERGE..HEAD\`.
+Leave out other changes the merge brought in from the work branch: they are other tickets' work.
+${problems.length ? `\nThe last fix was reviewed and failed. Check that these problems are fixed:\n${bullets(problems)}\n` : ''}`;
+const fixReviewTask = (ticketText, from, problems) => `${ticketText}
+BASE: ${from}
+
+This is a fix review. After the work branch was merged into this ticket's branch, the test suite failed with
+new failures, and the commits BASE..HEAD were meant to fix them.
+
+Review only the commits BASE..HEAD: \`git log --oneline BASE..HEAD\` and \`git diff BASE..HEAD\`. The merge before
+BASE brought in other tickets' work from the work branch: leave it out.
+
+Check that each problem below is fixed and that the fix does not break something else:
+${bullets(problems)}
+`;
+
+// merge-fix: judge a merge problem and, when there is one, fix it and have the fix reviewed. See the top of
+// this file. kind is 'failures' (given: step, work commit) or 'conflict' (given: work commit).
+async function mergeFix(at, kind, given, answer) {
   const log = logTo(at.log);
   const refuse = (refusal) => answer({ ok: false, ticket: at.ticket, ...refusal });
   const got = locks.acquire(at.lock);
   if (!got.lock) return refuse(lockRefusal(at, got));
+  const lock = got.lock;
   try {
     const no = (problem) => refuse({ refused: 'setup', problem, how_to_clear: [] });
-    const state = readJson(at.state), summary = readJson(path.join(at.folder, `${stepName}.summary.json`));
+    const state = readJson(at.state);
     if (!state || state.status !== 'done') return no(`ticket #${at.ticket} is not done`);
-    if (!summary || !summary.automated_file) return no(`there is no suite output of ${stepName}`);
-    const save = saver(at, state), { commit } = summary;
-    const end = (status, found = {}) => {
-      save({ step: null, merge: { step: stepName, commit, status, suite_failures: [], suite_old_failures: [], suite_reason: null,
-        out_of_usage: null, ...found } });
-      log(`${stepName} at ${commit}: ${status}${found.suite_reason ? ` (${found.suite_reason})` : ''}`);
-    };
+    const stepName = kind === 'failures' ? given[0] : null;
+    const work = kind === 'failures' ? given[1] : given[0];
+    const summary = kind === 'failures' ? readJson(path.join(at.folder, `${stepName}.summary.json`)) : null;
+    if (kind === 'failures' && (!summary || !summary.automated_file)) return no(`there is no suite output of ${stepName}`);
     let settings;
     try { settings = loadSettings(at.main); findBash(); } catch (e) { return no(e.message); }
-    end('checking');
+
+    const save = saver(at, state);
+    const uncommitted = uncommittedIn(at, save);
+    const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
+    const last = state.merge && state.merge.kind === kind ? state.merge : {};
+    const resumeReview = last.status === 'out_of_usage' && last.review_pending;
+    const info = { kind, step: stepName, commit: kind === 'failures' ? summary.commit : work, status: 'checking',
+      files: resumeReview ? last.files || [] : [],
+      suite_failures: resumeReview ? last.suite_failures || [] : [], suite_old_failures: resumeReview ? last.suite_old_failures || [] : [],
+      suite_reason: resumeReview ? last.suite_reason || null : null, problems: [], reason: null, out_of_usage: null,
+      conflict_base: resumeReview ? last.conflict_base : null, merge_commit: resumeReview ? last.merge_commit : null,
+      fix_base: resumeReview ? last.fix_base : null, review_pending: false };
+    const record = (changes) => { Object.assign(info, changes); save({ merge: { ...info } }); };
+    const finish = (status, changes = {}) => { record({ status, ...changes }); save({ step: null }); log(`merge fix (${kind}): ${status}${changes.reason ? `: ${changes.reason}` : ''}`); };
+
     state.engines_out = state.engines_out.filter((o) => o.next); // one without a fallback may have usage again
-    save({ step: 'failures' });
+    save({ step: kind === 'failures' ? 'failures' : 'conflict' });
+    record({});
     answer({ ok: true, ticket: at.ticket, pid: process.pid, state: slashes(at.state) });
-    // Nothing was merged in, so this is the run that was judged already.
-    if (commit === state.commit && state.suite === 'pass') {
-      return end('clean', { suite_old_failures: state.suite_old_failures, suite_reason: state.suite_reason });
-    }
-    const kept = (sha) => readText(path.join(at.runs, 'suite', `${sha}.txt`)) || null;
+
     try {
-      const { suite, ...found } = await judgments.failures(stepsOf({ at, settings, state, save, lock: got.lock, log }).judge,
-        { output: readText(summary.automated_file), outputFile: summary.automated_file, baseline: kept(workCommit) || kept(state.base) });
-      end(suite === 'pass' ? 'clean' : 'new_failures', found);
+      let ticketText = `Ticket #${at.ticket}: ${state.title}\n`;
+      try {
+        const ticket = issue(at, at.ticket, 'number,title,body');
+        ticketText = `Ticket #${at.ticket}: ${ticket.title}\n\n${ticket.body}\n`;
+      } catch (e) { log(`the ticket could not be read, so the fix goes without it: ${e.message}`); }
+
+      let problem;
+      if (resumeReview) {
+        problem = kind === 'conflict' ? { files: info.files } : { failures: info.suite_failures };
+      } else if (kind === 'conflict') {
+        const files = unmergedFiles(at);
+        const merging = git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
+        if (!files.length && !merging) return finish('clean'); // the conflict is gone already
+        problem = { files };
+        record({ files });
+      } else {
+        // Nothing was merged in, so this is the run that the ticket's own suite judged already.
+        if (summary.commit === state.suite_commit && state.suite === 'pass') {
+          return finish('clean', { suite_old_failures: state.suite_old_failures, suite_reason: state.suite_reason });
+        }
+        const kept = (sha) => readText(path.join(at.runs, 'suite', `${sha}.txt`)) || null;
+        let found;
+        try {
+          found = await judgments.failures(judge, { output: readText(summary.automated_file), outputFile: summary.automated_file,
+            baseline: kept(work) || kept(state.base) });
+        } catch (e) {
+          if (!e.outOfUsage) throw e;
+          return finish('out_of_usage', { out_of_usage: e.outOfUsage, reason: e.message });
+        }
+        record({ suite_failures: found.suite_failures, suite_old_failures: found.suite_old_failures, suite_reason: found.suite_reason });
+        if (found.suite !== 'fail') return finish('clean');
+        problem = { failures: found.suite_failures };
+      }
+
+      let problems = resumeReview ? [...(last.problems || [])] : [], lastFailure = '';
+      let pendingReview = resumeReview;
+      while (pendingReview || (state.merge_tries || 0) < MAX_MERGE_TRIES) {
+        const attempt = pendingReview ? (state.merge_tries || 1) : (state.merge_tries || 0) + 1;
+        const conflict = kind === 'conflict';
+        const fixName = `fix-merge-${attempt}`, reviewName = `review-merge-${attempt}`;
+        let from;
+        if (pendingReview) {
+          // The fix commit was made before an engine ran out of usage, so only its review is left.
+          from = info.fix_base || gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+          pendingReview = false;
+        } else {
+          from = gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+          save({ merge_tries: attempt, step: fixName });
+          record({ fix_base: from, review_pending: false });
+          const merging = conflict && git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
+          const previous = problems.length ? `\nThe last try did not get past the review. Fix these problems as well:\n${bullets(problems)}\n` : '';
+          const task = !conflict ? failuresTask(ticketText, state.work_branch, at.branch, summary.automated_file, problem.failures, previous)
+            : merging ? conflictTask(ticketText, state.work_branch, at.branch, problem.files, '')
+              : conflictFollowUpTask(ticketText, state.work_branch, at.branch, problem.files, info.merge_commit, problems);
+          let fixed;
+          try {
+            const fixer = attempt > 1 && (settings.roles || {}).fixer;
+            fixed = await step(fixName, 'fix', fixer ? 'fixer' : 'implementer', task, [], {
+              from, unfinished: conflict ? finishMerge(at, uncommitted, from) : uncommitted(from) });
+          } catch (e) {
+            if (!(e instanceof StepFailed)) throw e;
+            lastFailure = e.message;
+            tried(`${fixName} failed: ${e.message}`);
+            problems = e.problems && e.problems.length ? e.problems : [e.message];
+            continue;
+          }
+          stashLeftovers(at, state, fixName, log);
+          tried(`${fixName} on ${fixed.engine}, ${conflict ? 'resolved the conflict' : `for ${problem.failures.length} failure${problem.failures.length === 1 ? '' : 's'}`}`);
+          save({ notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...fixed.section('WHAT TO TEST').map(item)] });
+          // For a conflict, remember the merge commit the fix made and the branch head it merged into.
+          if (conflict && !info.merge_commit) {
+            const merges = git(at.worktree, 'rev-list', '--merges', '--reverse', `${from}..HEAD`).out.split('\n').filter(Boolean);
+            if (merges.length) record({ merge_commit: merges[0], conflict_base: gitOrFail(at.worktree, 'rev-parse', `${merges[0]}^1`) });
+          }
+        }
+        const reviewTask = conflict
+          ? conflictReviewTask(ticketText, state.work_branch, info.conflict_base, info.merge_commit, problem.files, problems)
+          : fixReviewTask(ticketText, from, problems.length ? problems : problem.failures);
+        record({ review_pending: true, problems: [...new Set([...(problem.failures || []), ...problems])] });
+        save({ step: reviewName });
+        let verdict;
+        try {
+          const result = await step(reviewName, 'review', 'reviewer', reviewTask, [], { unfinished: noVerdict });
+          verdict = await readVerdict(state, save, null, result);
+        } catch (e) {
+          if (!(e instanceof StepFailed)) throw e;
+          record({ review_pending: false });
+          lastFailure = e.message;
+          tried(`${reviewName} failed: ${e.message}`);
+          problems = e.problems && e.problems.length ? e.problems : [e.message];
+          continue;
+        }
+        record({ review_pending: false });
+        if (!verdict.failed) return finish('fixed');
+        problems = verdict.found.review_problems;
+        lastFailure = 'the fix review failed';
+        tried(`${reviewName} failed${problems[0] ? `: ${problems[0]}` : ''}`);
+      }
+      const label = kind === 'conflict'
+        ? `merging ${state.work_branch} into ${at.branch} still conflicts in ${problem.files.join(', ')}`
+        : `the test suite still fails after merging ${state.work_branch} into ${at.branch} with new failures`;
+      finish('blocked', { reason: `${label} after ${MAX_MERGE_TRIES} tries${lastFailure ? ` (${lastFailure})` : ''}`,
+        problems: [...new Set([...(problem.failures || []), ...problems].filter(Boolean))] });
     } catch (e) {
-      if (!e.outOfUsage) throw e;
-      end('out_of_usage', { out_of_usage: e.outOfUsage, suite_reason: e.message });
+      if (e.outOfUsage) finish('out_of_usage', { out_of_usage: e.outOfUsage, reason: e.message });
+      else if (e instanceof Blocked) finish('blocked', { reason: e.message, problems: e.problems || [] });
+      else { log(e.stack); finish('blocked', { reason: `the merge fix stopped: ${e.message}`, problems: [] }); }
     }
-  } finally { got.lock.release(); }
+  } finally { lock.release(); }
 }
 
 // How a runner runs its steps, notes what it tried, and asks for a judgment (see judgments.js).
@@ -338,11 +540,12 @@ async function takeThrough(at, settings, state, save, lock, log) {
   locks.remove(baselineFile);
   if (baseline !== null) fs.writeFileSync(baselineFile, baseline);
 
-  // Settles state.suite from a step's run of it.
+  // Settles state.suite from a step's run of it. suite_commit is the commit it ran at: a merge that adds
+  // nothing keeps it, so the runner knows the result was judged already.
   const settleSuite = async (summary) => {
-    const suite = suiteResult(summary);
-    if (suite !== 'fail') return save({ suite, suite_failures: [], suite_old_failures: [], suite_reason: suite === 'pass' ? 'every test passed' : null });
-    save(await judgments.failures(judge, { baseline, output: readText(summary.automated_file), outputFile: summary.automated_file }));
+    const suite = suiteResult(summary), atCommit = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+    if (suite !== 'fail') return save({ suite, suite_commit: atCommit(), suite_failures: [], suite_old_failures: [], suite_reason: suite === 'pass' ? 'every test passed' : null });
+    save({ ...(await judgments.failures(judge, { baseline, output: readText(summary.automated_file), outputFile: summary.automated_file })), suite_commit: atCommit() });
     return log(`suite: ${state.suite} (${state.suite_reason})`);
   };
 
@@ -352,18 +555,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
 
   const suiteFrom = (sha) => (suite ? ['--suite', suite, '--suite-from', sha] : []);
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
-  // What is wrong with the result of an implement or fix step that began at the commit `from`: null, or why
-  // it isn't finished and what to ask its worker.
-  const uncommitted = (from) => (result) => {
-    const now = head(), on = git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out;
-    const said = (/\b[0-9a-f]{7,40}\b/.exec(result.section('COMMIT')[0] || '') || [])[0];
-    if (on !== at.branch) throw new Blocked(`${result.name} left the worktree on ${on || 'no branch'} instead of ${at.branch}`);
-    if (now === from) return { why: 'ended without a commit', ask: 'You ended without committing. Finish and commit the ticket, then end with the final message.\n' };
-    save({ commit: now });
-    return said && now.startsWith(said) ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`, usable: true,
-      ask: `Your final message's COMMIT line doesn't name this branch's last commit, ${now}. Commit anything of yours that isn't yet, then ` +
-        'end with the whole final message again (SUMMARY / WHAT TO TEST / NOTES / COMMIT).\n' };
-  };
+  const uncommitted = uncommittedIn(at, save);
 
   save({ step: 'implement' });
   const implement = (name) => step(name, 'implement', 'implementer', ticketText, suiteFrom(state.base),
@@ -663,18 +855,20 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
 // The launched process gets the same command as its caller, then the answer file.
 const [command, number, ...rest] = process.argv.slice(2);
 const ticket = /^[1-9]\d*$/.test(number || '') ? Number(number) : 0;
-const isCheck = (job) => job.length === 3 && /^merge-\d+$/.test(job[1]) && /^[0-9a-f]{40,64}$/.test(job[2]);
+const isSha = (text) => /^[0-9a-f]{40,64}$/.test(text);
+const isMergeFix = (args) => (args[0] === 'failures' && args.length === 3 && /^merge-\d+$/.test(args[1]) && isSha(args[2])) ||
+  (args[0] === 'conflict' && args.length === 2 && isSha(args[1]));
 if (command === 'start' && ticket && (!rest.length || (rest.length === 2 && rest[0] === '--branch' && rest[1]))) {
   printAnswer(start(ticket, 'start', ...rest.slice(1)), 'Not started');
-} else if (command === 'check-merge' && ticket && isCheck([command, ...rest])) {
-  printAnswer(start(ticket, command, ...rest), 'Not checked');
+} else if (command === 'merge-fix' && ticket && isMergeFix(rest)) {
+  printAnswer(start(ticket, 'merge-fix', ...rest), 'Not fixed');
 } else if (command === '_run' && ticket && rest.length > 1) {
   const answerFile = rest.pop(), [job, ...given] = rest;
   delete process.env.FACTORY_WATCH;
   const at = places(process.cwd(), ticket);
   const answer = answerer(answerFile);
   const warning = outliveWarning(`${answerFile}.job`, 'runner');
-  (job === 'check-merge' ? checkMerge(at, ...given, answer) : work(at, given[0], answer, warning)).catch((e) => {
+  (job === 'merge-fix' ? mergeFix(at, given[0], given.slice(1), answer) : work(at, given[0], answer, warning)).catch((e) => {
     fs.appendFileSync(at.log, withoutSecrets(`${new Date().toISOString()} ${e.stack}\n`));
     if (!answer.done) answer({ ok: false, ticket, refused: 'setup', problem: e.message, how_to_clear: [] });
     process.exitCode = 1;

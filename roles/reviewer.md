@@ -47,6 +47,11 @@ let that decide; don't fail a ticket on a hunch.
 When your task says this is a **fix review**, the range is only the fix commits. Check that each listed
 problem is actually fixed and that the fix doesn't break something else; don't re-review the whole ticket.
 
+When your task says this is a **conflict fix review**, the fix is how the work branch's conflicts were
+resolved in the merge commit, and any commits after that merge commit. Review only how those named files
+were resolved and the fix's own commits after the merge commit. Leave out other changes the merge brought
+in from the work branch: they are other tickets' work.
+
 ## Progress notes
 
 A person may be watching you work, through a view that shows only these notes. As you work, write a
@@ -79,4 +84,5 @@ SUGGESTIONS:
 
 Write `PROBLEMS: none` when there are none. VERDICT is FAIL exactly when PROBLEMS is not empty;
 SUGGESTIONS never affect it. Leave out the SUGGESTIONS section when you have none.
-For a fix review, list under CRITERIA the problems you were checking instead, as `[fixed|not fixed]`.
+For a fix review or a conflict fix review, list under CRITERIA the problems you were checking instead, as
+`[fixed|not fixed]`.

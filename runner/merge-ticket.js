@@ -2,8 +2,9 @@
 // scheduler uses this, for one ticket at a time.
 //
 // The work branch is brought into the ticket's branch, in the ticket's worktree, and the suite runs there.
-// Then the work branch moves forward to exactly the commit that was tested. So it only ever gets work that
-// passed, and a merge that fails has nothing to revert. Nothing is pushed.
+// A conflict is left in progress for the ticket's runner to resolve; a failing suite goes to it to judge and
+// fix. Then the work branch moves forward to exactly the commit that was tested. So it only ever gets work
+// that passed, and a merge that fails has nothing to revert. Nothing is pushed.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -34,13 +35,15 @@ const tip = (main, branch) => git(main, 'rev-parse', '--verify', '--quiet', `ref
 
 // mergeTicket: resolves to { commit, suite, old_failures } once the work branch has the ticket, with suite
 // passed, old failures, none (no test command) or null (it was merged before, by a scheduler that ended just
-// then). Throws Blocked, InTheWay, or what runSuite and judge throw.
-//   runSuite   null without a test command; else runs it in the worktree: { step, code, commit }
-//   comparable (work commit, commit) => whether the judge needs no suite result of the work commit, or has it
-//   judge      (step, work commit) => { failures, old_failures }, when the suite fails
-//   progress   (text), the step it is at
-//   state      its problems get what the user should read
-async function mergeTicket({ at, workBranch, runSuite, comparable, judge, progress, state, log }) {
+// then). Throws Blocked, InTheWay, or what runSuite, judge and fixConflict throw.
+//   runSuite    null without a test command; else runs it in the worktree: { step, code, commit }
+//   comparable  (work commit, commit) => whether the judge needs no suite result of the work commit, or has it
+//   judge       (step, work commit) => the runner's answer to a failing suite: { status, suite_old_failures };
+//               status fixed means the runner fixed it and the merge starts over, otherwise clean (nothing new)
+//   fixConflict (files, work commit) => brings the work branch in past a conflict the runner fixed
+//   progress    (text), the step it is at
+//   state       its problems get what the user should read
+async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixConflict, progress, state, log }) {
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   for (;;) {
     progress('merge');
@@ -48,7 +51,17 @@ async function mergeTicket({ at, workBranch, runSuite, comparable, judge, progre
     if (!work) throw new Blocked(`the work branch ${workBranch} is gone`);
     tidy(at, work, state, log);
     if (git(at.main, 'merge-base', '--is-ancestor', head(), work).ok) return { commit: head(), suite: null, old_failures: [] };
-    await bringIn(at, workBranch, work);
+    const conflict = await bringIn(at, workBranch, work);
+    if (conflict) {
+      if (!fixConflict) throw new Blocked(`merging ${workBranch} into ${at.branch} conflicts in ${conflict.files.join(', ')}`);
+      log(`merging ${workBranch} into ${at.branch} conflicts in ${conflict.files.join(', ')}; the runner goes back to fix it`);
+      try { await fixConflict(conflict.files, work); } catch (e) {
+        // Leave the worktree without a half-done merge; the ticket's commits stay.
+        if (git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok) git(at.worktree, 'merge', '--abort');
+        throw e;
+      }
+      continue;
+    }
     const commit = head();
     let suite = 'none', old = [];
     if (runSuite) {
@@ -67,8 +80,8 @@ async function mergeTicket({ at, workBranch, runSuite, comparable, judge, progre
         }
         progress('failures');
         const found = await judge(ran.step, work);
-        if (found.failures.length) throw new Blocked(`the test suite fails after merging ${workBranch} into ${at.branch}`, found.failures);
-        [suite, old] = ['old failures', found.old_failures];
+        if (found.status === 'fixed') { log('the runner fixed the merge failure, so the merge starts over'); continue; }
+        [suite, old] = ['old failures', found.suite_old_failures || []];
       }
     }
     progress('merge');
@@ -88,12 +101,17 @@ function tidy(at, work, state, log) {
   else if (on !== at.branch) throw new Blocked(`the worktree is on ${on || 'no branch'} instead of ${at.branch}`);
 }
 
+// Brings the work branch into the ticket's branch. Resolves to null when that worked, or to the files a
+// conflict is in. A conflict is left in progress for the ticket's runner to resolve and finish; any other
+// failure aborts the merge and blocks.
 async function bringIn(at, workBranch, work) {
   // --no-ff only overrides a merge.ff setting: with nothing to bring in there is no merge commit either way.
   const r = await gitAsync(at.worktree, 'merge', '--no-ff', '--no-edit', '-m', `Merge ${workBranch} into ${at.branch}`, work);
-  if (r.ok) return;
+  if (r.ok) return null;
   const files = git(at.worktree, 'diff', '--name-only', '--diff-filter=U').out.split('\n').filter(Boolean);
-  if (git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok) gitOrFail(at.worktree, 'merge', '--abort');
+  const merging = git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
+  if (files.length && merging) return { files };
+  if (merging) gitOrFail(at.worktree, 'merge', '--abort');
   throw new Blocked(files.length ? `merging ${workBranch} into ${at.branch} conflicts in ${files.join(', ')}`
     : `git could not merge ${workBranch} into ${at.branch}: ${lastLines(r.err || r.out, 3)}`);
 }

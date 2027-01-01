@@ -36,6 +36,7 @@ expect() { # expect <description> <command...>
   else fail=$((fail + 1)); printf '  FAIL  %s\n        output: %s\n        stderr: %s\n' "$name" "${out-}" "$(head -c 400 "$tmp/stderr.txt" 2>/dev/null)"; fi
 }
 has()    { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+hasnt()  { ! has "$1" "$2"; }
 is()     { out=$1; [ "$1" = "$2" ]; }
 file_has()   { [ -f "$1" ] && grep -qF -- "$2" "$1"; }
 there() { local f; for f in "$@"; do [ -f "$main/$f" ] || return 1; done; }
@@ -292,31 +293,209 @@ if [ "$part" = files ]; then
   finish
 fi
 
-echo "A conflict, and a suite that fails after the merge"
-before_work 54 <<'S'
-echo ticket > shared.txt; git add shared.txt
-echo main > "$FAKE_MAIN/shared.txt"; git -C "$FAKE_MAIN" commit -qam 'main changes it too'
+# Each test adds its own files on the work branch, so they don't depend on one another.
+issue 81 82 83 84 85 86 87
+new_file() { printf '%s\n' "$2" > "$main/$1"; git_main add "$1"; commit_main "add $1"; }
+
+echo "A conflict goes back to the runner, which fixes it and has the fix reviewed"
+new_file a.txt base
+cat > "$tmp/answers/81-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo "first ticket" > a.txt; git add a.txt; git commit -qm "Work (#$ticket)"
+  echo "second ticket" > "$FAKE_MAIN/a.txt"; echo other > "$FAKE_MAIN/other.txt"
+  git -C "$FAKE_MAIN" add other.txt; git -C "$FAKE_MAIN" commit -qam 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+else
+  printf 'second ticket\nfirst ticket\n' > a.txt; git add a.txt; git commit -q --no-edit
+  answer="SUMMARY: Resolved the conflict in a.txt.
+COMMIT: $(git rev-parse HEAD)"
+fi
 S
-ask queue 54; wait_until idle
-expect "a conflict blocks"               is "$(ticket 54 't.state+": "+t.reason')" 'blocked: merging work into factory/54 conflicts in shared.txt'
-expect "...with the work branch unchanged" is "$(git_main log -1 --format=%s work)" 'main changes it too'
-expect "...and no merge left half done"  is "$(git -C "$main/.factory/worktrees/54" status --porcelain)" ""
-expect "...and its report says so"       file_has "$runs/54/report.md" 'Blocked: merging work into factory/54 conflicts in shared.txt'
-# The suite passes for the ticket, and fails once the work branch is in.
-before_work 55 <<'S'
+ask queue 81; wait_until idle
+expect "the conflict is fixed and it is merged" is "$(ticket 81 't.state')" merged
+expect "both changes are kept"           is "$(git_main show work:a.txt | tr '\n' ' ')" 'second ticket first ticket '
+expect "the rest of the work branch is merged too" there other.txt
+expect "the suite passed"                file_has "$runs/81/report.md" 'The test suite passed on exactly this commit.'
+expect "the fix step names the conflicting file" file_has "$runs/81/fix-merge-1.task.md" 'a.txt'
+expect "...and how to finish the merge"  file_has "$runs/81/fix-merge-1.task.md" 'git commit --no-edit'
+allowed81=$(sed -n '/^--allowedTools$/{n;p;}' "$tmp/out/81-implementer.args.txt")
+expect "the worker may git add and commit" has "$allowed81" 'Bash(git add:*)'
+expect "...and commit"                   has "$allowed81" 'Bash(git commit:*)'
+expect "...without being given git merge" hasnt "$allowed81" 'git merge'
+expect "the fix is reviewed"             file_has "$tmp/out/81-reviewer-2.stdin.txt" 'conflict fix review'
+expect "...for the files that conflicted" file_has "$tmp/out/81-reviewer-2.stdin.txt" 'a.txt'
+expect "...naming the merge commit"      file_has "$tmp/out/81-reviewer-2.stdin.txt" "MERGE: $(git_main rev-parse work)"
+expect "...leaving out the work branch's other changes" file_has "$tmp/out/81-reviewer-2.stdin.txt" 'Leave out'
+expect "the try is not a fix round"      is "$(get "$runs/81/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed 1 0'
+
+echo "Two failed tries at a conflict block the ticket and leave the work branch as it was"
+new_file b.txt base
+cat > "$tmp/answers/82-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > b.txt; git add b.txt; git commit -qm "Work (#$ticket)"
+  echo work > "$FAKE_MAIN/b.txt"; git -C "$FAKE_MAIN" commit -qam 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+else
+  answer="SUMMARY: I could not resolve the conflict.
+COMMIT: $(git rev-parse HEAD)"
+fi
+S
+ask queue 82; wait_until idle
+expect "it is blocked after two tries"   is "$(ticket 82 't.state+": "+t.reason')" 'blocked: merging work into factory/82 still conflicts in b.txt after 2 tries (fix-merge-2 ended without a commit)'
+expect "...with the work branch unchanged" is "$(git_main log -1 --format=%s work) $(git_main show work:b.txt)" 'Work (#80) work'
+expect "...and none of the ticket on it"  is "$(if git_main merge-base --is-ancestor factory/82 work; then echo merged; else echo no; fi)" no
+expect "...and no merge left half done"  is "$(git -C "$main/.factory/worktrees/82" status --porcelain)" ""
+expect "...and its report says so"       file_has "$runs/82/report.md" 'Blocked: merging work into factory/82 still conflicts in b.txt after 2 tries'
+expect "...each try was a fix step"      is "$(ls "$runs/82"/fix-merge-*.task.md | wc -l | tr -d ' ')" 2
+expect "...which don't count as fix rounds" is "$(get "$runs/82/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'blocked 2 0'
+expect "...asked to finish each time"    is "$(grep -c '^82 implementer$' "$tmp/out/calls.txt")" 5
+
+echo "A blocked ticket resolved by hand merges when queued again"
+tree82="$main/.factory/worktrees/82"
+git -C "$tree82" merge -q work > /dev/null 2>&1
+git -C "$tree82" checkout -q --ours b.txt; git -C "$tree82" add b.txt; git -C "$tree82" commit -q --no-edit
+ask queue 82; wait_until idle
+expect "a finished ticket queued again is only merged" is "$(ticket 82 't.state') $(git_main show work:b.txt) $(grep -c 'starting a runner for #82' "$runs/scheduler.log")" 'merged ticket 1'
+
+echo "A fix review that fails sends the ticket back for another try"
+new_file c.txt base
+cat > "$tmp/answers/83-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > c.txt; git add c.txt; git commit -qm "Work (#$ticket)"
+  echo work > "$FAKE_MAIN/c.txt"; git -C "$FAKE_MAIN" commit -qam 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+elif [ "$call" = 2 ]; then
+  printf 'work\nticket\n' > c.txt; git add c.txt; git commit -q --no-edit
+  answer="SUMMARY: Resolved the conflict in c.txt.
+COMMIT: $(git rev-parse HEAD)"
+else
+  echo fixed > fix-note.txt; git add fix-note.txt; git commit -qm "Address the review (#$ticket)"
+  answer="SUMMARY: Kept both changes and added the note.
+COMMIT: $(git rev-parse HEAD)"
+fi
+S
+cat > "$tmp/answers/83-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  answer="VERDICT: PASS"
+elif [ "$call" = 2 ]; then
+  answer="VERDICT: FAIL
+PROBLEMS:
+- [bug] c.txt:1 the work branch's line was dropped -> keep both lines"
+else
+  answer="VERDICT: PASS"
+fi
+S
+ask queue 83; wait_until idle
+expect "it is merged after the second try" is "$(ticket 83 't.state')" merged
+expect "...with the conflict resolved"   is "$(git_main show work:c.txt | tr '\n' ' ')" 'work ticket '
+expect "...and the review's fix in it"   there fix-note.txt
+expect "...after two tries"              is "$(get "$runs/83/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed 2 0'
+expect "the second fix is told what the review found" file_has "$runs/83/fix-merge-2.task.md" "the work branch's line was dropped"
+expect "...and so is its review"         file_has "$tmp/out/83-reviewer-3.stdin.txt" "the work branch's line was dropped"
+expect "...which is a conflict fix review again" file_has "$tmp/out/83-reviewer-3.stdin.txt" 'conflict fix review'
+expect "...and the first review covered the resolution" file_has "$tmp/out/83-reviewer-2.stdin.txt" 'conflict fix review'
+
+echo "A new suite failure after the merge becomes a fix step"
+new_file d.txt base
+cat > "$tmp/answers/84-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > d.txt; git add d.txt; git commit -qm "Work (#$ticket)"
+  echo NewTest > "$FAKE_MAIN/fails.txt"; echo other > "$FAKE_MAIN/other.txt"
+  git -C "$FAKE_MAIN" add fails.txt other.txt; git -C "$FAKE_MAIN" commit -qm 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+else
+  : > fails.txt; git add fails.txt; git commit -qm "Fix the failing test (#$ticket)"
+  answer="SUMMARY: Fixed the new failure.
+COMMIT: $(git rev-parse HEAD)"
+fi
+S
+judge '\"NewTest\"' '' 84
+ask queue 84; wait_until idle
+expect "the new failure is fixed and it is merged" is "$(ticket 84 't.state')" merged
+expect "...and the suite passes"         file_has "$runs/84/report.md" 'The test suite passed on exactly this commit.'
+expect "...after one try"                is "$(get "$runs/84/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed 1 0'
+expect "the fix step names the failure"  file_has "$runs/84/fix-merge-1.task.md" 'NewTest'
+expect "...and says where the output is" file_has "$runs/84/fix-merge-1.task.md" 'merge-1.automated.txt'
+m84=$(git_main rev-parse work^)
+expect "the review covers only the fix commit" is "$(sed -n 's/^BASE: //p' "$runs/84/review-merge-1.task.md")" "$m84"
+expect "...leaving out the merge's other work" file_has "$runs/84/review-merge-1.task.md" 'leave it out'
+expect "...the judgment compared with the work branch" file_has "$tmp/out/84-judge-failures.stdin.txt" "suite at $(git_main rev-parse "$m84^2")"
+
+echo "Failures already on the work branch don't become a fix step"
+new_file e.txt base
+before_work 85 <<'S'
 echo OldTest > "$FAKE_MAIN/fails.txt"; git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qm 'a test fails'
 S
-judge '\"NewTest\"' '' 55; judge '' '\"OldTest\"' 56
-ask queue 55 56; wait_until idle
-expect "a new failure blocks"            is "$(ticket 55 't.state+": "+t.reason+" "+t.problems')" 'blocked: the test suite fails after merging work into factory/55 NewTest'
-expect "only old ones: it is merged"     is "$(ticket 56 't.state')" merged
-expect "...and the report says so"       file_has "$runs/56/report.md" 'The test suite still fails on it, but with nothing new.'
-expect "only the second one got there"   is "$(git_main log -3 --format=%s work | tr '\n' ' ')" 'Work (#56) a test fails main changes it too '
-expect "the baseline is the work branch" file_has "$tmp/out/56-judge-failures.stdin.txt" "suite at $(git_main rev-parse work~1)"
-# The user resolves the conflict, and queues the ticket again.
-tree54="$main/.factory/worktrees/54"; judge '' '\"OldTest\"' 54
-git -C "$tree54" merge -q work > /dev/null 2>&1; git -C "$tree54" checkout -q --ours shared.txt
-git -C "$tree54" add shared.txt; git -C "$tree54" commit -qm resolved
-ask queue 54; wait_until idle
-expect "a finished ticket queued again is only merged" is "$(ticket 54 't.state') $(git_main show work:shared.txt) $(grep -c 'starting a runner for #54' "$runs/scheduler.log")" 'merged ticket 1'
+judge '' '\"OldTest\"' 85
+ask queue 85; wait_until idle
+expect "only old failures: it is merged" is "$(ticket 85 't.state')" merged
+expect "...without a fix step"           is "$(get "$runs/85/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds+" "+s.steps.filter(x=>x.step.startsWith("fix")).length')" 'clean 0 0 0'
+expect "...and the report says so"       file_has "$runs/85/report.md" 'The test suite still fails on it, but with nothing new.'
+expect "...against the work branch"      file_has "$tmp/out/85-judge-failures.stdin.txt" "suite at $(git_main rev-parse work^2)"
+
+echo "A failure that stays after two tries blocks the ticket and leaves the work branch as it was"
+: > "$main/fails.txt"; git_main add fails.txt; commit_main 'tests pass again'
+new_file f.txt base
+cat > "$tmp/answers/86-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > f.txt; git add f.txt; git commit -qm "Work (#$ticket)"
+  echo NewTest > "$FAKE_MAIN/fails.txt"; git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qm 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+else
+  echo "try $call" > attempts.txt; git add attempts.txt; git commit -qm "Try to fix the failure (#$ticket)"
+  answer="SUMMARY: Tried to fix it.
+COMMIT: $(git rev-parse HEAD)"
+fi
+S
+judge '\"NewTest\"' '' 86
+ask queue 86; wait_until idle
+expect "it is blocked after two tries"   is "$(ticket 86 't.state')" blocked
+expect "...saying the suite still fails" has "$(ticket 86 't.reason')" 'the test suite still fails after merging work into factory/86 with new failures after 2 tries'
+expect "...with the new failure named"   has "$(ticket 86 't.problems.join()')" 'NewTest'
+expect "...and the work branch is unchanged since then" is "$(git_main log -1 --format=%s work) $(git_main show work:f.txt)" 'Work (#80) base'
+expect "...with nothing of the ticket on it" is "$(git_main ls-tree --name-only work attempts.txt)" ""
+expect "...two tries don't count as fix rounds" is "$(get "$runs/86/state.json" 's.merge_tries+" "+s.fix_rounds')" '2 0'
+expect "...and it was judged after each try" is "$(grep -c '^86 judge-failures$' "$tmp/out/calls.txt")" 3
+
+echo "A fix review cut off by running out of usage happens when it resumes"
+: > "$main/fails.txt"; git_main add fails.txt; commit_main 'tests pass again'
+new_file g.txt base
+cat > "$tmp/answers/87-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > g.txt; git add g.txt; git commit -qm "Work (#$ticket)"
+  echo NewTest > "$FAKE_MAIN/fails.txt"; git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qm 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+else
+  : > fails.txt; git add fails.txt; git commit -qm "Fix the failing test (#$ticket)"
+  answer="SUMMARY: Fixed the new failure.
+COMMIT: $(git rev-parse HEAD)"
+fi
+S
+cat > "$tmp/answers/87-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  answer="VERDICT: PASS"
+elif [ ! -f "$FAKE_OUT/87-review-out" ]; then
+  touch "$FAKE_OUT/87-review-out"; FAKE_MODE=credit
+else
+  answer="VERDICT: PASS"
+fi
+S
+judge '\"NewTest\"' '' 87
+ask queue 87; wait_until idle
+expect "the ticket ends as out of usage" is "$(ticket 87 't.state')" out_of_usage
+expect "...with the fix waiting for its review" is "$(get "$runs/87/state.json" 's.merge.status+" "+s.merge.review_pending+" "+s.merge_tries+" "+s.fix_rounds')" 'out_of_usage true 1 0'
+expect "...and the work branch unchanged" is "$(git_main log -1 --format=%s work) $(git_main show work:g.txt)" 'Work (#80) base'
+ask resume; wait_until idle
+expect "on resume the review runs and it is merged" is "$(ticket 87 't.state')" merged
+expect "...the suite passes"             file_has "$runs/87/report.md" 'The test suite passed on exactly this commit.'
+expect "...without fixing again"         is "$(grep -c '^87 implementer$' "$tmp/out/calls.txt")" 2
+expect "...after a fix review"           file_has "$tmp/out/87-reviewer-3.stdin.txt" 'This is a fix review'
+expect "...and one try in all"           is "$(get "$runs/87/state.json" 's.merge.status+" "+s.merge.review_pending+" "+s.merge_tries')" 'fixed false 1'
+
 finish

@@ -210,7 +210,7 @@ fi
 # Step arguments
 # ---------------------------------------------------------------------------------------------
 [[ "$ticket" =~ ^[0-9]+$ ]] || die "--ticket must be an issue number"
-[[ "$step" =~ ^[a-z]+(-[0-9]+)?$ ]] || die "--step must look like implement, review-1 or fix-2"
+[[ "$step" =~ ^[a-z]+(-[a-z]+)*(-[0-9]+)?$ ]] || die "--step must look like implement, review-1 or fix-2"
 case "$role" in
   implement) role_prompt=implementer; d_turns=200; d_timeout=60m ;;
   fix)       role_prompt=implementer; d_turns=120; d_timeout=40m ;;

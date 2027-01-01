@@ -4,8 +4,12 @@
 
 - `runner/scheduler.js queue <ticket>...`: run tickets one after another in the background and merge each one
   that passes into the work branch, at exactly the commit the suite passed on. `status/board.json` lists
-  every ticket. A conflict or a new failure blocks the ticket, and uncommitted files in the way are named,
-  never touched. `scheduler.js resume` goes on with what is left. `/factory:run` doesn't use it yet.
+  every ticket. A conflict or new suite failures go back to the ticket's runner, which judges the failures,
+  fixes a conflict or the new failures with a fix step, and has the fix reviewed (only its own commits and,
+  for a conflict, how it was resolved). These tries don't count toward `max_fix_rounds`; after two failed
+  tries the ticket is blocked and the work branch is unchanged. Failures already on the work branch don't
+  stop the merge. Uncommitted files in the way are named, never touched. `scheduler.js resume` goes on with
+  what is left. `/factory:run` doesn't use it yet.
 - `ticket-runner.js start <ticket> --branch <branch>`: start from a branch that isn't checked out.
 - `run-step.sh --role suite`: only run the test suite, with no worker.
 - On Windows, ending a step with `taskkill /T` no longer leaves programs running that its worker had

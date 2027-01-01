@@ -15,11 +15,12 @@
 //
 // The scheduler is a process of its own that goes on when the session that started it closes. For each
 // ticket it starts a runner (ticket-runner.js) and merges the ticket when that ends as done (see
-// merge-ticket.js). It doesn't judge a failing suite: the ticket's runner does. A conflict or a new failure
-// blocks the ticket, which leaves the work branch as it was. A ticket that is already on the board is not
-// queued twice, unless it ended as blocked or out of usage; if only its merge had failed, only that is done
-// again. When a ticket runs out of usage no other is started until the next request. It ends when nothing can go on, and a new one
-// continues from the board. Nothing is pushed.
+// merge-ticket.js). It doesn't judge a failing suite: the ticket's runner does. A conflict or new suite
+// failures go back to that runner, which judges them, fixes them and has the fix reviewed; after two failed
+// tries the ticket is blocked, which leaves the work branch as it was. A ticket that is already on the board
+// is not queued twice, unless it ended as blocked or out of usage; if only its merge had failed, only that
+// is done again. When a ticket runs out of usage no other is started until the next request. It ends when
+// nothing can go on, and a new one continues from the board. Nothing is pushed.
 //
 // Writes, under .factory/runs/:
 //   status/board.json   every ticket and command; only the scheduler writes it, whole. See newBoard and queue
@@ -295,7 +296,7 @@ class Scheduler {
     const at = places(this.main, entry.ticket), state = readJson(at.state);
     if (!state) throw new Blocked(`${slashes(at.state)} can't be read`);
     entry.waits_for = null;
-    await this.untilFree(at, () => {}); // an earlier scheduler may have left a check-merge at work
+    await this.untilFree(at, () => {}); // an earlier scheduler may have left a merge-fix at work
     const problems = []; // the merge's own
     const command = loadSettings(this.main).test_command;
     const report = (changes) => {
@@ -306,12 +307,20 @@ class Scheduler {
     };
     let merged;
     try {
+      // An engine ran out of usage before the fix was reviewed: that review comes first.
+      if (state.merge && state.merge.status === 'out_of_usage' && state.merge.review_pending) {
+        await this.mergeFix(entry, at, state.merge.kind, state.merge.step, state.merge.commit);
+      }
       merged = await mergeTicket({ at, workBranch: entry.work_branch, state: { problems }, log: this.log,
         progress: (step) => { entry.step = step; this.save(); },
         runSuite: command ? () => this.suite(at, command) : null,
         // Nothing to compare with is needed for a result the runner has judged already.
-        comparable: (work, commit) => commit === state.commit || fs.existsSync(path.join(at.runs, 'suite', `${work}.txt`)),
-        judge: (step, work) => this.judge(at, step, work) });
+        comparable: (work, commit) => {
+          const now = readJson(at.state) || state;
+          return commit === now.commit || fs.existsSync(path.join(at.runs, 'suite', `${work}.txt`));
+        },
+        judge: (step, work) => this.mergeFix(entry, at, 'failures', step, work),
+        fixConflict: (files, work) => this.mergeFix(entry, at, 'conflict', null, work) });
     } catch (e) {
       if (!e.inTheWay) report({ status: e.outOfUsage ? 'out_of_usage' : 'blocked', reason: e.message, problems: e.problems });
       throw e;
@@ -342,13 +351,20 @@ class Scheduler {
     if (!summary || summary.automated_exit_code === null) throw new Blocked(`the test suite did not run: ${lastLines(readText(output), 3)}`);
     return { step, code: summary.automated_exit_code, commit: summary.commit };
   }
-  async judge(at, step, work) {
-    await this.runner('check-merge', at.ticket, step, work);
-    await this.untilFree(at, () => {});
+  // Starts the ticket's runner again to judge and fix a merge problem: a conflict (step null), or new suite
+  // failures in that step. Resolves to the runner's `merge` record, whose status is clean or fixed, or throws
+  // when the ticket is blocked or the engine ran out of usage.
+  async mergeFix(entry, at, kind, step, work) {
+    await this.runner('merge-fix', at.ticket, kind, ...(step ? [step] : []), work);
+    await this.untilFree(at, () => {
+      const s = readJson(at.state);
+      if (s && s.step && s.step !== entry.step) { entry.step = s.step; this.save(); }
+    });
     const { merge } = readJson(at.state) || {};
-    if (!merge || merge.step !== step || merge.status === 'checking') throw new Blocked(`its runner ended before it had judged the test suite; see ${slashes(at.log)}`);
-    if (merge.status === 'out_of_usage') throw Object.assign(new Error(merge.suite_reason), { outOfUsage: merge.out_of_usage });
-    return { failures: merge.suite_failures, old_failures: merge.suite_old_failures };
+    if (!merge || merge.kind !== kind || merge.status === 'checking') throw new Blocked(`its runner ended before it had fixed the merge; see ${slashes(at.log)}`);
+    if (merge.status === 'out_of_usage') throw Object.assign(new Error(merge.reason), { outOfUsage: merge.out_of_usage });
+    if (merge.status === 'blocked') throw new Blocked(merge.reason, merge.problems || []);
+    return merge;
   }
 
   // Removes the worktrees of merged tickets. False if one is left for later.
