@@ -9,6 +9,9 @@
   two live worktrees sharing one. `/factory:setup` proposes these settings with `max_parallel_tickets`
   and checks the project's test, lint and typecheck commands ignore `.factory/worktrees/`;
   `/factory:config` shows and changes them. Existing projects need no change.
+- A merge fix interrupted during its second try resumes that try on `resume`, rather than re-reviewing the
+  rejected first one. A fix accepted on its second try leaves fresh tries for a later, different merge
+  problem.
 - `runner/scheduler.js queue <ticket>...`: run tickets one after another in the background and merge each one
   that passes into the work branch, at exactly the commit the suite passed on. `status/board.json` lists
   every ticket. A conflict or new suite failures go back to the ticket's runner, which judges the failures,

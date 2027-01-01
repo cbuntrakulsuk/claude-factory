@@ -390,17 +390,37 @@ async function mergeFix(at, kind, given, answer) {
     const uncommitted = uncommittedIn(at, save);
     const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
     if (fresh) state.merge_tries = 0; // asked for again after the last tries
-    const last = state.merge && state.merge.kind === kind ? state.merge : {};
-    const resumeReview = needsMergeReview(at, last);
+    const prior = state.merge;
+    const last = prior && prior.kind === kind ? prior : {};
+    const newProblem = prior && ['fixed', 'clean'].includes(prior.status) && (prior.kind !== kind || prior.work !== work);
+    if (!needsMergeReview(at, last) && newProblem && (state.merge_tries || 0) > 0) {
+      state.merge_tries = 0; // a new merge problem gets its own two tries
+    }
+    const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+    const resumed = needsMergeReview(at, last);
+    const fixMoved = last.fix_pending
+      ? !!last.attempt_from && head() !== last.attempt_from
+      : !!last.fix_base && head() !== last.fix_base;
+    const resumeReview = resumed && !!(last.review_pending || fixMoved);
+    const resumeFix = resumed && !resumeReview && !!last.fix_pending && last.attempt > 0 &&
+      !!last.attempt_from && head() === last.attempt_from && ['checking', 'out_of_usage'].includes(last.status);
+    const resume = resumeReview || resumeFix;
+    if (resumeFix) state.merge_tries = Math.max(0, last.attempt - 1);
     const info = { kind, step: stepName, work, commit: kind === 'failures' ? summary.commit : work, status: 'checking',
-      files: resumeReview ? last.files || [] : [],
-      suite_failures: resumeReview ? last.suite_failures || [] : [], suite_old_failures: resumeReview ? last.suite_old_failures || [] : [],
-      suite_reason: resumeReview ? last.suite_reason || null : null, problems: resumeReview ? last.problems || [] : [], reason: null, out_of_usage: null,
-      conflict_base: resumeReview ? last.conflict_base : null, merge_commit: resumeReview ? last.merge_commit : null,
-      fix_base: resumeReview ? last.fix_base : null, review_pending: resumeReview,
-      attempt: resumeReview ? (fresh ? 0 : last.attempt ?? (state.merge_tries || 1)) : null };
+      files: resume ? last.files || [] : [],
+      suite_failures: resume ? last.suite_failures || [] : [], suite_old_failures: resume ? last.suite_old_failures || [] : [],
+      suite_reason: resume ? last.suite_reason || null : null, problems: resume ? last.problems || [] : [], reason: null, out_of_usage: null,
+      conflict_base: resume ? last.conflict_base : null, merge_commit: resume ? last.merge_commit : null,
+      fix_base: resume ? last.fix_base : null, review_pending: resumeReview,
+      fix_pending: resume ? !!last.fix_pending : false, attempt_from: resume ? last.attempt_from ?? null : null,
+      attempt: resumeReview ? (fresh ? 0 : last.attempt ?? (state.merge_tries || 1)) : resumeFix ? last.attempt : null };
     const record = (changes) => { Object.assign(info, changes); save({ merge: { ...info } }); };
-    const finish = (status, changes = {}) => { record({ status, ...changes }); save({ step: null }); log(`merge fix (${kind}): ${status}${changes.reason ? `: ${changes.reason}` : ''}`); };
+    const finish = (status, changes = {}) => {
+      const clear = ['fixed', 'clean'].includes(status) ? { review_pending: false, fix_pending: false } : {};
+      record({ status, ...clear, ...changes });
+      save({ step: null });
+      log(`merge fix (${kind}): ${status}${changes.reason ? `: ${changes.reason}` : ''}`);
+    };
 
     state.engines_out = state.engines_out.filter((o) => o.next); // one without a fallback may have usage again
     save({ step: kind === 'failures' ? 'failures' : 'conflict' });
@@ -416,7 +436,7 @@ async function mergeFix(at, kind, given, answer) {
       } catch (e) { log(`the ticket could not be read, so the fix goes without it: ${e.message}`); }
 
       let problem;
-      if (resumeReview) {
+      if (resume) {
         problem = kind === 'conflict' ? { files: info.files } : { failures: info.suite_failures };
       } else if (kind === 'conflict') {
         const files = unmergedFiles(at);
@@ -444,7 +464,7 @@ async function mergeFix(at, kind, given, answer) {
         problem = { failures: found.suite_failures };
       }
 
-      let problems = resumeReview ? [...(last.problems || [])] : [], lastFailure = '';
+      let problems = resume ? [...(last.problems || [])] : [], lastFailure = '';
       let reviewNext = resumeReview;
       while (reviewNext || (state.merge_tries || 0) < MAX_MERGE_TRIES) {
         const conflict = kind === 'conflict';
@@ -459,7 +479,7 @@ async function mergeFix(at, kind, given, answer) {
           const from = gitOrFail(at.worktree, 'rev-parse', 'HEAD');
           save({ step: fixName });
           // Keep the whole repair in scope, including any commits from a failed step.
-          record({ attempt, fix_base: info.fix_base || from, problems });
+          record({ attempt, fix_base: info.fix_base || from, problems, review_pending: false, fix_pending: true, attempt_from: from });
           const merging = conflict && git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
           const previous = problems.length ? `\nThe last try did not get past the review. Fix these problems as well:\n${bullets(problems)}\n` : '';
           const task = !conflict ? failuresTask(ticketText, state.work_branch, at.branch, summary.automated_file, problem.failures, previous)
@@ -500,7 +520,7 @@ async function mergeFix(at, kind, given, answer) {
         const reviewTask = conflict
           ? conflictReviewTask(ticketText, state.work_branch, base, info.merge_commit, problem.files, problems)
           : fixReviewTask(ticketText, base, checks);
-        record({ review_pending: true, problems: checks });
+        record({ review_pending: true, fix_pending: false, problems: checks });
         save({ step: reviewName });
         let verdict;
         try {
@@ -517,7 +537,7 @@ async function mergeFix(at, kind, given, answer) {
           return finish('blocked', { reason: `the ticket is wrong: ${verdict.ticketWrong}`,
             problems: [...new Set([...(problem.failures || []), ...problems, ...verdict.found.review_problems].filter(Boolean))] });
         }
-        if (!verdict.failed) return finish('fixed', { review_pending: false });
+        if (!verdict.failed) return finish('fixed');
         problems = verdict.found.review_problems;
         lastFailure = 'the fix review failed';
         tried(`${reviewName} failed${problems[0] ? `: ${problems[0]}` : ''}`);

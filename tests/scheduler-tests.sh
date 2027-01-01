@@ -719,4 +719,90 @@ expect "...the review is a conflict fix review" file_has "$tmp/out/88-reviewer-2
 expect "...naming the merge commit"      file_has "$tmp/out/88-reviewer-2.stdin.txt" "MERGE: $(git_main rev-parse work)"
 expect "...without fixing a second time" is "$(grep -c '^88 implementer$' "$tmp/out/calls.txt")" 2
 
+echo "A second fix try cut off by running out of usage resumes that fix, not the rejected one"
+issue 95
+new_file i.txt base
+cat > "$tmp/answers/95-implementer.sh" <<'S'
+case "$call" in
+  1)
+    echo ticket > i.txt; git add i.txt; git commit -qm "Work (#$ticket)"
+    echo work > "$FAKE_MAIN/i.txt"; git -C "$FAKE_MAIN" commit -qam 'Work (#80)'
+    answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)" ;;
+  2)
+    echo ticket > i.txt; git add i.txt; git commit -q --no-edit
+    answer="SUMMARY: Resolved the conflict, dropping the work line.
+COMMIT: $(git rev-parse HEAD)" ;;
+  3)
+    touch "$FAKE_OUT/95-tried"; FAKE_MODE=credit ;;
+  *)
+    printf 'work\nticket\n' > i.txt; git add i.txt; git commit -qm "Keep both lines (#$ticket)"
+    answer="SUMMARY: Kept both lines.
+COMMIT: $(git rev-parse HEAD)" ;;
+esac
+S
+cat > "$tmp/answers/95-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  answer="VERDICT: PASS"
+elif grep -q '^work$' i.txt; then
+  answer="VERDICT: PASS"
+else
+  answer="VERDICT: FAIL
+PROBLEMS:
+- [bug] i.txt:1 the work branch's line was dropped -> keep both lines"
+fi
+S
+ask queue 95; wait_until idle
+expect "the ticket ends as out of usage" is "$(ticket 95 't.state')" out_of_usage
+expect "...with its second fix still pending" is "$(get "$runs/95/state.json" 's.merge.status+" "+s.merge.review_pending+" "+s.merge.fix_pending+" "+s.merge_tries+" "+s.merge.attempt')" 'out_of_usage false true 1 2'
+ask resume; wait_until idle
+expect "on resume that fix runs and it is merged" is "$(ticket 95 't.state')" merged
+expect "...keeping both sides" is "$(git_main show work:i.txt | tr '\n' ' ')" 'work ticket '
+expect "...after two tries" is "$(get "$runs/95/state.json" 's.merge.status+" "+s.merge.fix_pending+" "+s.merge_tries')" 'fixed false 2'
+expect "...and its review names the rejected problem" file_has "$tmp/out/95-reviewer-3.stdin.txt" "the work branch's line was dropped"
+expect "...with four worker calls in all" is "$(grep -c '^95 implementer$' "$tmp/out/calls.txt") $(grep -c '^95 reviewer$' "$tmp/out/calls.txt")" '4 3'
+
+echo "A fix accepted on its second try leaves fresh tries for a later merge problem"
+issue 96
+new_file j.txt base
+cat > "$tmp/answers/96-implementer.sh" <<'S'
+case "$call" in
+  1)
+    echo ticket > j.txt; git add j.txt; git commit -qm "Work (#$ticket)"
+    echo work > "$FAKE_MAIN/j.txt"; echo NewTest > "$FAKE_MAIN/fails.txt"
+    git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qam 'Work (#80)'
+    answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)" ;;
+  2)
+    echo ticket > j.txt; git add j.txt; git commit -q --no-edit
+    answer="SUMMARY: Resolved the conflict, dropping the work line.
+COMMIT: $(git rev-parse HEAD)" ;;
+  3)
+    printf 'work\nticket\n' > j.txt; git add j.txt; git commit -qm "Keep both lines (#$ticket)"
+    answer="SUMMARY: Kept both lines.
+COMMIT: $(git rev-parse HEAD)" ;;
+  *)
+    : > fails.txt; git add fails.txt; git commit -qm "Fix the failing test (#$ticket)"
+    answer="SUMMARY: Fixed the new failure.
+COMMIT: $(git rev-parse HEAD)" ;;
+esac
+S
+cat > "$tmp/answers/96-reviewer.sh" <<'S'
+if [ "$call" = 2 ]; then
+  answer="VERDICT: FAIL
+PROBLEMS:
+- [bug] j.txt:1 the work branch's line was dropped -> keep both lines"
+else
+  answer="VERDICT: PASS"
+fi
+S
+judge '\"NewTest\"' '' 96
+ask queue 96; wait_until idle
+expect "the conflict fix and then the new failure fix both happen" is "$(ticket 96 't.state')" merged
+expect "...keeping both sides" is "$(git_main show work:j.txt | tr '\n' ' ')" 'work ticket '
+expect "...and clearing the failing test" is "$(git_main show work:fails.txt | wc -c | tr -d ' ')" 0
+expect "...with one try for the new problem" is "$(get "$runs/96/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed 1 0'
+expect "...after four worker calls" is "$(grep -c '^96 implementer$' "$tmp/out/calls.txt") $(grep -c '^96 reviewer$' "$tmp/out/calls.txt")" '4 4'
+expect "...and a fix step for the new failure" file_has "$runs/96/fix-merge-1.task.md" 'NewTest'
+
 finish

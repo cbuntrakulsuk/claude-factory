@@ -18,7 +18,13 @@ function claimPort(main, owner, worktree) {
   const key = String(owner);
   for (;;) {
     const got = locks.acquire(path.join(folder, 'ports.lock'));
-    if (!got.lock) { locks.sleep(200); continue; }
+    if (!got.lock) {
+      if (got.by === 'unreadable') {
+        throw new Blocked(`.factory/runs/ports.lock is there but isn't readable as a lock, so a worktree's port can't be chosen. Check that no factory runner or scheduler is running, then delete it.`);
+      }
+      locks.sleep(200);
+      continue;
+    }
     try {
       const map = readJson(file) || {};
       const live = {};
@@ -101,8 +107,8 @@ async function runWorktreeSetup({ ticket, worktree, runsDir, settings, log, env 
   const step = 'worktree-setup';
   const folder = path.join(runsDir, String(ticket));
   fs.mkdirSync(folder, { recursive: true });
-  const args = [path.join(__dirname, 'run-step.sh'), '--ticket', String(ticket), '--step', step, '--role', 'setup',
-    '--suite', command, '--timeout', `${setupSeconds(settings)}s`, '--runs-dir', runsDir].map(slashes);
+  const args = [slashes(path.join(__dirname, 'run-step.sh')), '--ticket', String(ticket), '--step', step, '--role', 'setup',
+    '--suite', command, '--timeout', `${setupSeconds(settings)}s`, '--runs-dir', slashes(runsDir)];
   const runnerFile = path.join(folder, `${step}.runner.txt`);
   const outputFile = path.join(folder, `${step}.automated.txt`);
   locks.remove(path.join(folder, `${step}.summary.json`));

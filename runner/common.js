@@ -199,7 +199,9 @@ function stashLeftovers(at, state, who, log) {
 // The worker can commit before it returns a result. Only a completed review releases that commit.
 function needsMergeReview(at, merge) {
   if (!merge || !['checking', 'blocked', 'out_of_usage'].includes(merge.status)) return false;
-  return !!(merge.review_pending || (merge.fix_base && gitOrFail(at.worktree, 'rev-parse', 'HEAD') !== merge.fix_base));
+  if (merge.review_pending || merge.fix_pending) return true;
+  const base = merge.attempt_from || merge.fix_base;
+  return !!(base && gitOrFail(at.worktree, 'rev-parse', 'HEAD') !== base);
 }
 
 // ---------------------------------------------------------------------------------------------

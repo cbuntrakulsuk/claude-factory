@@ -591,8 +591,8 @@ run_suite() {
     { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
     rm -f "$body"
     if [ "$cache_it" = true ] && [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then
-      mkdir -p "$suite_dir" && cp "$automated_file" "$cache.$.tmp" && mv -f "$cache.$.tmp" "$cache"
-      rm -f "$cache.$.tmp"
+      mkdir -p "$suite_dir" && cp "$automated_file" "$cache.$$.tmp" && mv -f "$cache.$$.tmp" "$cache"
+      rm -f "$cache.$$.tmp"
     fi
   fi
   automated_timed_out=$suite_timed_out

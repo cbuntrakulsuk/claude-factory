@@ -211,5 +211,28 @@ expect "the docs worktree was prepared too" is "$(wc -l < "$tmp/out/prep8.txt" 2
 expect "the docs worker got its worktree's port" file_has "$tmp/out/$docsdir-implement-port.txt" "$(get "$runs/$docsdir/state.json" 's.port')"
 expect "docs did not commit the copied file" is "$(git_main ls-tree -r --name-only work | grep -F .env.local || true)" ""
 
+echo "Backslashes in worktree_setup are kept as written"
+ticket 9
+cat > "$main/.factory/config.json" <<'JSON'
+{"mode":"light","max_fix_rounds":0,"worktree_setup":"printf '%s\\n' 'a\\b' > \"$FAKE_OUT/backslash.txt\""}
+JSON
+start 9
+expect "starts"                          has "$out" '"ok":true'
+wait_done 9
+expect "the ticket is done"              is "$(state 9 's.status')" done
+expect "the command kept its backslash"  is "$(cat "$tmp/out/backslash.txt" 2>/dev/null)" 'a\b'
+
+echo "A ports lock that isn't readable blocks with a clear reason"
+ticket 10
+printf 'junk' > "$runs/ports.lock"
+cat > "$main/.factory/config.json" <<'JSON'
+{"mode":"light","max_fix_rounds":0}
+JSON
+start 10
+expect "starts"                          has "$out" '"ok":true'
+wait_done 10
+expect "blocked, not hung"               is "$(state 10 's.status')" blocked
+expect "...saying what to check"          has "$(state 10 's.reason')" 'ports.lock'
+
 printf '\n%s worktree prep tests passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
