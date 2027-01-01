@@ -55,7 +55,7 @@ const judgments = require('./judgments.js');
 const { reportText } = require('./report.js');
 const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
   mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
-  findBash, spawnBash } = require('./common.js');
+  needsMergeReview, findBash, spawnBash } = require('./common.js');
 
 // ---------------------------------------------------------------------------------------------
 // start: launch the runner and pass on its answer.
@@ -275,7 +275,30 @@ function finishMerge(at, uncommitted, from) {
     return null;
   };
 }
-const unmergedFiles = (at) => git(at.worktree, 'diff', '--name-only', '--diff-filter=U').out.split('\n').filter(Boolean);
+const unmergedFiles = (at) => gitOrFail(at.worktree, 'diff', '--name-only', '-z', '--diff-filter=U').split('\0').filter(Boolean);
+
+function resolutionCommit(at, base, work) {
+  const first = gitOrFail(at.worktree, 'rev-list', '--first-parent', '--reverse', base + '..HEAD').split('\n')[0];
+  if (!first || gitOrFail(at.worktree, 'show', '-s', '--format=%P', first) !== base + ' ' + work) {
+    throw new Blocked('could not verify the conflict resolution against the ticket and work branch parents');
+  }
+  return first;
+}
+
+// Check additions in the committed tree, leaving existing marker examples alone.
+function markerProblems(at, base, files = []) {
+  const diff = gitOrFail(at.worktree, '--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv',
+    '-U0', base, 'HEAD', '--', ...files);
+  const problems = new Set();
+  let file;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) file = line.slice(4);
+    if (/^\+(?:<{7,}|={7,}|>{7,}|\|{7,})(?:\s|$)/.test(line)) problems.add(file + ': remove the leftover conflict marker');
+  }
+  return [...problems];
+}
+
+const reviewPaths = (files) => files.map((f) => "'" + f.replaceAll("'", "'\\''") + "'").join(' ');
 
 const conflictTask = (ticketText, workBranch, branch, files, previous) => `${ticketText}
 The work branch ${workBranch} was merged into ${branch}, and git stopped on conflicts in:
@@ -314,7 +337,10 @@ MERGE: ${mergeCommit}
 This is a conflict fix review. The work branch ${workBranch} was merged into this branch in merge commit
 ${mergeCommit}, and the conflicts in ${files.join(', ')} were resolved.
 
-Review only how those conflicts were resolved: \`git diff BASE..HEAD -- ${files.map((f) => `'${f}'`).join(' ')}\`,
+Compare both parents with the final resolution in the named files:
+\`git diff MERGE^1 HEAD -- ${reviewPaths(files)}\`
+\`git diff MERGE^2 HEAD -- ${reviewPaths(files)}\`
+An empty diff against one parent can mean the other side was dropped. Verify both sides' intended behavior,
 and the fix's own commits after the merge commit: \`git log --oneline MERGE..HEAD\` and \`git diff MERGE..HEAD\`.
 Leave out other changes the merge brought in from the work branch: they are other tickets' work.
 ${problems.length ? `\nThe last fix was reviewed and failed. Check that these problems are fixed:\n${bullets(problems)}\n` : ''}`;
@@ -356,19 +382,15 @@ async function mergeFix(at, kind, given, answer) {
     const uncommitted = uncommittedIn(at, save);
     const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
     if (fresh) state.merge_tries = 0; // asked for again after the last tries
-    const last = !fresh && state.merge && state.merge.kind === kind ? state.merge : {};
-    // A review cut off by running out of usage continues where it stopped. So does a fix step that made
-    // its commit before the engine ran out: its review is still due.
-    const pendingReview = last.status === 'out_of_usage' && !!last.review_pending;
-    const headNow = git(at.worktree, 'rev-parse', '--verify', '--quiet', 'HEAD').out;
-    const committedCutOff = last.status === 'out_of_usage' && !pendingReview && last.fix_base && headNow && headNow !== last.fix_base;
-    const resumeReview = pendingReview || !!committedCutOff;
-    const info = { kind, step: stepName, commit: kind === 'failures' ? summary.commit : work, status: 'checking',
+    const last = state.merge && state.merge.kind === kind ? state.merge : {};
+    const resumeReview = needsMergeReview(at, last);
+    const info = { kind, step: stepName, work, commit: kind === 'failures' ? summary.commit : work, status: 'checking',
       files: resumeReview ? last.files || [] : [],
       suite_failures: resumeReview ? last.suite_failures || [] : [], suite_old_failures: resumeReview ? last.suite_old_failures || [] : [],
-      suite_reason: resumeReview ? last.suite_reason || null : null, problems: [], reason: null, out_of_usage: null,
+      suite_reason: resumeReview ? last.suite_reason || null : null, problems: resumeReview ? last.problems || [] : [], reason: null, out_of_usage: null,
       conflict_base: resumeReview ? last.conflict_base : null, merge_commit: resumeReview ? last.merge_commit : null,
-      fix_base: resumeReview ? last.fix_base : null, review_pending: false };
+      fix_base: resumeReview ? last.fix_base : null, review_pending: resumeReview,
+      attempt: resumeReview ? (fresh ? 0 : last.attempt ?? (state.merge_tries || 1)) : null };
     const record = (changes) => { Object.assign(info, changes); save({ merge: { ...info } }); };
     const finish = (status, changes = {}) => { record({ status, ...changes }); save({ step: null }); log(`merge fix (${kind}): ${status}${changes.reason ? `: ${changes.reason}` : ''}`); };
 
@@ -401,8 +423,9 @@ async function mergeFix(at, kind, given, answer) {
         const kept = (sha) => readText(path.join(at.runs, 'suite', `${sha}.txt`)) || null;
         let found;
         try {
-          found = await judgments.failures(judge, { output: readText(summary.automated_file), outputFile: summary.automated_file,
-            baseline: kept(work) || kept(state.base) });
+          const baseline = kept(work);
+          if (!baseline) throw new Blocked(`no test suite result for the work branch at ${work}`);
+          found = await judgments.failures(judge, { output: readText(summary.automated_file), outputFile: summary.automated_file, baseline });
         } catch (e) {
           if (!e.outOfUsage) throw e;
           return finish('out_of_usage', { out_of_usage: e.outOfUsage, reason: e.message });
@@ -416,23 +439,18 @@ async function mergeFix(at, kind, given, answer) {
       let reviewNext = resumeReview;
       while (reviewNext || (state.merge_tries || 0) < MAX_MERGE_TRIES) {
         const conflict = kind === 'conflict';
-        let attempt, from;
+        let attempt;
         if (reviewNext) {
-          // The fix commit is there, made before an engine ran out of usage: only its review is left.
-          attempt = pendingReview ? (state.merge_tries || 1) : (state.merge_tries || 0) + 1;
-          if (!pendingReview) save({ merge_tries: attempt });
-          from = info.fix_base || gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+          attempt = info.attempt;
+          save({ merge_tries: attempt });
           reviewNext = false;
-          if (conflict && !info.merge_commit) {
-            const merges = git(at.worktree, 'rev-list', '--merges', '--reverse', `${from}..HEAD`).out.split('\n').filter(Boolean);
-            if (merges.length) record({ merge_commit: merges[0], conflict_base: gitOrFail(at.worktree, 'rev-parse', `${merges[0]}^1`) });
-          }
         } else {
           attempt = (state.merge_tries || 0) + 1;
           const fixName = `fix-merge-${attempt}`;
-          from = gitOrFail(at.worktree, 'rev-parse', 'HEAD');
+          const from = gitOrFail(at.worktree, 'rev-parse', 'HEAD');
           save({ step: fixName });
-          record({ fix_base: from, review_pending: false });
+          // Keep the whole repair in scope, including any commits from a failed step.
+          record({ attempt, fix_base: info.fix_base || from, problems });
           const merging = conflict && git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
           const previous = problems.length ? `\nThe last try did not get past the review. Fix these problems as well:\n${bullets(problems)}\n` : '';
           const task = !conflict ? failuresTask(ticketText, state.work_branch, at.branch, summary.automated_file, problem.failures, previous)
@@ -455,17 +473,25 @@ async function mergeFix(at, kind, given, answer) {
           stashLeftovers(at, state, fixName, log);
           tried(`${fixName} on ${fixed.engine}, ${conflict ? 'resolved the conflict' : `for ${problem.failures.length} failure${problem.failures.length === 1 ? '' : 's'}`}`);
           save({ notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...fixed.section('WHAT TO TEST').map(item)] });
-          // For a conflict, remember the merge commit the fix made and the branch head it merged into.
-          if (conflict && !info.merge_commit) {
-            const merges = git(at.worktree, 'rev-list', '--merges', '--reverse', `${from}..HEAD`).out.split('\n').filter(Boolean);
-            if (merges.length) record({ merge_commit: merges[0], conflict_base: gitOrFail(at.worktree, 'rev-parse', `${merges[0]}^1`) });
-          }
+        }
+        const base = info.fix_base;
+        if (conflict) record({ merge_commit: resolutionCommit(at, base, work), conflict_base: base });
+        // Exclude unrelated files brought in by the merge. Follow-up commits may touch other files.
+        const markers = conflict
+          ? [...new Set([...markerProblems(at, base, problem.files), ...markerProblems(at, info.merge_commit)])]
+          : markerProblems(at, base);
+        if (markers.length) {
+          lastFailure = 'the fix left conflict markers';
+          problems = markers;
+          tried(lastFailure);
+          continue;
         }
         const reviewName = `review-merge-${attempt}`;
+        const checks = [...new Set([...(problem.failures || []), ...problems])];
         const reviewTask = conflict
-          ? conflictReviewTask(ticketText, state.work_branch, info.conflict_base, info.merge_commit, problem.files, problems)
-          : fixReviewTask(ticketText, from, problems.length ? problems : problem.failures);
-        record({ review_pending: true, problems: [...new Set([...(problem.failures || []), ...problems])] });
+          ? conflictReviewTask(ticketText, state.work_branch, base, info.merge_commit, problem.files, problems)
+          : fixReviewTask(ticketText, base, checks);
+        record({ review_pending: true, problems: checks });
         save({ step: reviewName });
         let verdict;
         try {
@@ -473,14 +499,12 @@ async function mergeFix(at, kind, given, answer) {
           verdict = await readVerdict(state, save, null, result);
         } catch (e) {
           if (!(e instanceof StepFailed)) throw e;
-          record({ review_pending: false });
           lastFailure = e.message;
           tried(`${reviewName} failed: ${e.message}`);
           problems = e.problems && e.problems.length ? e.problems : [e.message];
           continue;
         }
-        record({ review_pending: false });
-        if (!verdict.failed) return finish('fixed');
+        if (!verdict.failed) return finish('fixed', { review_pending: false });
         problems = verdict.found.review_problems;
         lastFailure = 'the fix review failed';
         tried(`${reviewName} failed${problems[0] ? `: ${problems[0]}` : ''}`);

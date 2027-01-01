@@ -279,11 +279,12 @@ it yet.
 - **A conflict or a new failure** goes back to the ticket's runner, in the ticket's worktree. It says which
   suite failures are new; failures already on the work branch don't stop the merge. For a conflict it runs a
   fix step that resolves the conflicting files and finishes the merge commit; new failures go to a fix step
-  too. The fix is then reviewed: the review covers only the fix's own commits and, for a conflict, how it was
-  resolved, not other tickets' work the merge brought in. These tries don't count toward `max_fix_rounds`;
-  after two failed tries the ticket is blocked and the work branch is left as it was. If you fix it in the
-  ticket's worktree and commit, `queue` that ticket again: only its merge is done again, with two fresh
-  tries.
+  too. The runner checks for leftover conflict markers. The reviewer compares the resolved files with
+  both parents and checks the fix commits together, leaving out other tickets' work. An interrupted or
+  rejected fix still needs approval before it can merge. After two failed tries the ticket is blocked
+  and the work branch stays unchanged. These tries are separate from `max_fix_rounds`. If you fix it in
+  the ticket's worktree and commit, `queue` that ticket again. Its merge gets two fresh tries, including
+  a review of any pending resolution before the runner makes further changes.
 - **Out of usage**, with no `fallback` left: no other ticket is started. `scheduler.js resume` goes on.
 - **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
   Commit or move them, then run `scheduler.js resume`.

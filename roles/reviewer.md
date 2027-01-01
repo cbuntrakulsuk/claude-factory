@@ -15,7 +15,8 @@ faster than a team.
   the parent rules out, or handles a case the parent decides differently). Quote the parent's line.
 - The diff: `git diff <BASE>..HEAD` and `git log --oneline <BASE>..HEAD`, with the paths the project lists
   under **Review → Leave out of the diff** excluded (add `-- . ':!<pattern>' ...` to the diff command).
-  Open a full file only when a hunk can't be judged without it.
+  For a conflict fix review, use the two parent comparisons and the range specified in the task
+  in place of this general diff. Open a full file only when a hunk can't be judged without it.
 - The project's documented standards: `CLAUDE.md`, `CONTRIBUTING.md`, `CODING_STANDARDS.md` if they exist,
   and anything else listed under **Review → Standards**.
 
@@ -51,6 +52,8 @@ When your task says this is a **conflict fix review**, the fix is how the work b
 resolved in the merge commit, and any commits after that merge commit. Review only how those named files
 were resolved and the fix's own commits after the merge commit. Leave out other changes the merge brought
 in from the work branch: they are other tickets' work.
+Compare the result with **both parents** of the merge, even if one diff is empty. Check what each
+side intended and fail the review if either side's behavior disappeared without justification.
 
 ## Progress notes
 
