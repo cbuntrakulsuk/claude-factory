@@ -15,9 +15,11 @@ export FACTORY_CLAUDE_BIN="$here/fake-claude.sh" FACTORY_USER_DIR="$tmp/user" FA
 chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
-# The worktree tests have their own scratch folder, so they run beside these. Their output is at the end.
+# These two have their own scratch folders, so they run beside the tests here. Their output is at the end.
 bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1 &
 worktree_pid=$!
+bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
+ticket_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -468,6 +470,13 @@ cat "$tmp/worktree-tests.txt"
 printf '\n'
 out=$(tail -n 1 "$tmp/worktree-tests.txt")
 expect "the worktree tests all pass"     is "$rc" 0
+
+wait "$ticket_pid"; rc=$?
+printf '\n'
+cat "$tmp/ticket-runner-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/ticket-runner-tests.txt")
+expect "the ticket runner tests all pass" is "$rc" 0
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

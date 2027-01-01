@@ -1,0 +1,22 @@
+// fake-gh.js: stands in for the gh CLI in the ticket runner's tests (FACTORY_GH_BIN).
+// It serves issues from $FAKE_GH/<number>.json: { number, title, body, parent? }, and adds every call to
+// $FAKE_GH/calls.txt. It knows only the two calls a runner may make; anything else fails.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const folder = process.env.FAKE_GH;
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(folder, 'calls.txt'), args.join(' ') + '\n');
+const fail = (text) => { process.stderr.write(text + '\n'); process.exit(1); };
+const issue = (n) => {
+  try { return JSON.parse(fs.readFileSync(path.join(folder, `${n}.json`), 'utf8')); } catch { return fail(`GraphQL: Could not resolve to an issue or pull request with the number of ${n}.`); }
+};
+const parent = /^repos\/\{owner\}\/\{repo\}\/issues\/(\d+)\/parent$/.exec(args[1] || '');
+if (args[0] === 'issue' && args[1] === 'view' && args[3] === '--json') {
+  const found = issue(args[2]);
+  console.log(JSON.stringify(Object.fromEntries(args[4].split(',').map((f) => [f, found[f]]))));
+} else if (args[0] === 'api' && parent && args[2] === '--jq' && args[3] === '.number' && args.length === 4) {
+  const found = issue(parent[1]);
+  if (!found.parent) fail('gh: Not Found (HTTP 404)');
+  console.log(found.parent);
+} else fail(`fake gh: not a call a runner may make: ${args.join(' ')}`);

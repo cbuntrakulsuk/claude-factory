@@ -21,9 +21,10 @@ Run these and collect the results into one table (tool, status, how to fix):
 | GitHub remote | `gh repo view --json nameWithOwner` | tickets and labels |
 | GitHub CLI signed in | `gh auth status` | tickets and labels |
 | Claude Code CLI | `claude --version` | every step |
+| Node.js | `node --version` | running tickets in the background |
 | bash | (you are running it) | the runner; on Windows this is Git Bash, which Claude Code already needs |
 
-A failed **git**, **GitHub** or **claude** check stops setup: show the table and how to fix each failure.
+A failed **git**, **GitHub**, **claude** or **Node.js** check stops setup: show the table and how to fix each failure.
 
 Optional skills: look at the skills listed as available in this session, and only there. If one named
 `tdd` is listed, say the implementer will use it for test-first work; if not, say in one line that the
@@ -110,7 +111,7 @@ Write:
 
 - `.factory/project.md`
 - `.factory/config.json`
-- `.factory/.gitignore` from `${CLAUDE_PLUGIN_ROOT}/templates/gitignore` (it ignores `runs/`)
+- `.factory/.gitignore` from `${CLAUDE_PLUGIN_ROOT}/templates/gitignore` (it ignores `runs/` and `worktrees/`)
 
 Create any missing labels the user agreed to, with
 `gh label create "<name>" --color <color> --description "<description>"`:

@@ -56,7 +56,7 @@ A normal session:
 
 ### The runner
 
-- `runner/ticket-runner` is its own detached process, started the way `shutdown-guard.js` is. It keeps going while the coordinator is busy, after `/clear`, and if the coordinator’s window closes.
+- `runner/ticket-runner` is its own detached process. On Windows, a detached process alone isn’t enough: a terminal window can keep its programs in a job object and end them all when it closes. So the runner is started outside that job, with the session’s environment and no window. If Windows doesn’t allow that, it still starts, and the start output, `state.json` and `report.md` warn that closing the session may end it. It keeps going while the coordinator is busy, after `/clear`, and if the coordinator’s window closes.
 - It is a Node script, so Node is now required to run the factory. `run-step.sh` stays bash.
 - A script runs the loop, not a model. The per-ticket rules in today’s `run` skill move into it: retries, the suite check, fix rounds, escalation, fallbacks and blocking.
 - Three judgments go to a short call on the `roles.runner` engine: the ticket’s level, whether to test it, and which suite failures are new.
@@ -94,7 +94,7 @@ To ask for something (queue, pause, stop, resume, or an answer from `decide`), t
 ### Reporting back
 
 - The report gives the status, what now works, the commit, checks for a person, and any problems left.
-- The scheduler reads each report, updates the board and takes the next step. It is a detached process with its own lock, holding its process id and start time like `runner.lock`, and exits when nothing is queued or running.
+- The scheduler reads each report, updates the board and takes the next step. It is a detached process, started like a runner, with its own lock, holding its process id and start time like `runner.lock`, and exits when nothing is queued or running.
 - A finished ticket never wakes the coordinator, and there is no message per ticket.
 - When all the tickets from a command are finished (merged, blocked or skipped), the scheduler writes one combined report for it, holding what today’s final message holds. The coordinator doesn’t print it. It adds one line, once, at the end of its next reply, such as “#123 finished, 2 checks for you”, and shows the full report when the user asks. If the session was closed, the next one adds the line.
 - The coordinator also adds one line at the end of a reply when something needs the user. It is told on its own only when all work has stopped and can’t go on, such as when every engine is out of usage.

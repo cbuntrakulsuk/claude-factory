@@ -5,9 +5,25 @@
 if [ "${1-}" = --version ]; then echo "9.9.9 (Fake Claude)"; exit 0; fi
 
 out=${FAKE_OUT:?FAKE_OUT not set}
+if [ -n "${FAKE_ANSWERS-}" ]; then out="$out/step-$$"; mkdir -p "$out"; fi # steps run side by side
 printf '%s\n' "$@" > "$out/args.txt"
 env | grep -E '^(ANTHROPIC|CLAUDE|USE_)' | sort > "$out/env.txt"
 cat > "$out/stdin.txt"
+
+# FAKE_ANSWERS: a folder with an answer per step, for the ticket runner's tests. <ticket>-<role>.sh, or else
+# <role>.sh, is sourced for it (role: implementer, reviewer or tester, from the prompt's first line). It
+# can do work, and sets $answer (the final message) or FAKE_MODE. What the step was given is kept in
+# $FAKE_OUT/<ticket>-<role>.{args,env,stdin}.txt.
+if [ -n "${FAKE_ANSWERS-}" ]; then
+  role=$(sed -n '1s/^# Factory //p' "$out/stdin.txt")
+  ticket=$(git symbolic-ref --short HEAD); ticket=${ticket#factory/}
+  for f in args env stdin; do mv "$out/$f.txt" "$FAKE_OUT/$ticket-$role.$f.txt"; done
+  answer="" script="$FAKE_ANSWERS/$ticket-$role.sh"
+  [ -f "$script" ] || script="$FAKE_ANSWERS/$role.sh"
+  # shellcheck disable=SC1090
+  . "$script"
+  answer=${answer//\\/\\\\}; answer=${answer//\"/\\\"}; answer=${answer//$'\n'/\\n}
+fi
 
 result() { printf '{"type":"result",%s}\n' "$1"; }
 
@@ -24,6 +40,8 @@ for r in ${rates[@]+"${rates[@]}"}; do
 ' "$u5" "$r5" "$u7" "$r7"
 done
 case "${FAKE_MODE:-success}" in
+  answer)
+    result "\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":10,\"num_turns\":2,\"result\":\"$answer\",\"session_id\":\"sess-$role\",\"total_cost_usd\":0.01" ;;
   success)
     result '"subtype":"success","is_error":false,"duration_ms":1234,"num_turns":7,"result":"VERDICT: PASS\nsaid \"session_id\":\"bogus\" here","session_id":"sess-ok","total_cost_usd":0.125' ;;
   credit)

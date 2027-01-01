@@ -48,6 +48,7 @@ checks only a person can do.
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) with the `claude` CLI on your PATH
 - [GitHub CLI](https://cli.github.com/) (`gh`), signed in, and a repository with a GitHub remote
+- [Node.js](https://nodejs.org/) (`node`) on your PATH
 - bash: built in on macOS and Linux. On Windows, Git Bash, which Claude Code on Windows already requires
 - Tickets as GitHub issues, ideally with an **Acceptance criteria** checklist and a **Blocked by**
   section listing `#numbers`
@@ -227,6 +228,27 @@ can add commands but can't reopen anything below.
 The orchestrator (your session) does the labelling, commenting, stashing of leftovers, and reverting
 of blocked tickets, under your normal Claude Code permissions.
 
+## Running one ticket in the background
+
+`/factory:run` doesn't use this yet. From the project's main folder, on your work branch:
+
+```sh
+node <plugin>/runner/ticket-runner.js start 412
+```
+
+This starts a runner of its own for #412 and returns. The runner goes on when you close the session that
+started it. It works in the git worktree `.factory/worktrees/412`, on the branch `factory/412`, so your
+main folder doesn't change. It implements the ticket, then reviews and tests it, and writes
+`.factory/runs/412/report.md`. For now, any failure ends the ticket as blocked, with the reason. It never
+merges, pushes, or changes anything on GitHub.
+
+- **Progress**: `.factory/runs/412/state.json`, and `runner.log` beside it.
+- **Starting again** is refused while the ticket has a live runner, or a branch or worktree from an earlier
+  try. The message says what is in the way and how to clear it without losing work.
+- **On Windows**, the runner is started outside the job object that a terminal window can keep its programs
+  in. If Windows doesn't allow that, closing the window may end the runner; `start`, `state.json` and the
+  report then say so.
+
 ## Files a run writes
 
 ```
@@ -238,6 +260,10 @@ of blocked tickets, under your normal Claude Code permissions.
   <ticket>/<step>.stderr.txt     claude's stderr
   <ticket>/<step>.result.json    final result event; its "result" is the step's answer
   <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
+  <ticket>/state.json            background runner: where the ticket is
+  <ticket>/report.md             background runner: the result
+  <ticket>/runner.lock           background runner: its process id and start time, while it runs
+  <ticket>/runner.log            background runner: what it did
   report.md                      with shutdown: the final report
   shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why
 ```
@@ -268,8 +294,9 @@ claude plugin validate .                 # manifest checks
 claude --plugin-dir .                    # try the plugin from this checkout
 ```
 
-CI runs the tests on Linux, macOS and Windows, plus shellcheck. The runner is written for bash 3.2 (the
-macOS default) and needs nothing beyond standard Unix tools: no jq, Python or Node.
+CI runs the tests on Linux, macOS and Windows, plus shellcheck. `run-step.sh` is written for bash 3.2
+(the macOS default) and needs nothing beyond standard Unix tools. The other scripts need Node, and nothing
+from npm.
 
 ## License
 

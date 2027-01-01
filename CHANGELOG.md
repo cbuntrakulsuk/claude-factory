@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `runner/ticket-runner.js start <ticket>`: take one ticket through implement, review and test in the
+  background, in its own git worktree, ending in a short report. It goes on after the session that
+  started it closes. Any failure ends the ticket as blocked. `/factory:run` doesn't use it yet.
+- Node.js is now required, and `/factory:setup` checks for it.
 - `run-step.sh --runs-dir <dir>`: run a step in a git worktree and keep its run files in the main
   folder's `.factory/runs`. Settings are read from the main folder too. The worker's file tools are
   limited to the worktree and its ticket's run folder; its Bash commands are not a security boundary.
