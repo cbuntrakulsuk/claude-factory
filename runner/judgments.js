@@ -4,7 +4,8 @@
 // two bad answers the careful choice is made: complex, tested, and the failure is new.
 //
 // Every function returns what goes in state.json: the judgment and its reason. They take a judge:
-//   ask(question, task, schema)  one call; resolves to the answer's JSON, or throws
+//   ask(question, task, schema)  one call; resolves to the answer's JSON, or throws. An error with
+//                                outOfUsage set isn't a bad answer: it is passed on
 //   note(text)                   something the user should read in the report
 'use strict';
 
@@ -23,7 +24,10 @@ async function answerTo(judge, { question, rules, material, schema, valid }) {
       const answer = await judge.ask(question, task, schema);
       if (answer && typeof answer === 'object' && isText(answer.reason) && valid(answer)) return { answer };
       why = 'not the shape asked for';
-    } catch (e) { why = e.message; }
+    } catch (e) {
+      if (e.outOfUsage) throw e; // no answer, rather than a bad one
+      why = e.message;
+    }
   }
   return { answer: null, why };
 }

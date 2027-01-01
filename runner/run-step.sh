@@ -26,6 +26,8 @@
 #                         run it once after the step, if the step succeeded and made a commit. The
 #                         result is reused by later steps at the same commit, and is the next step's
 #                         baseline (what already failed before it).
+#   --suite-from <sha>    with --suite: count commits made since <sha>, not only this step's own. For a
+#                         step that is run again after a try that committed but didn't finish
 #   --suite-timeout <t>   wall-clock limit for that run, like --timeout (default 15m)
 #   --runs-dir <dir>      the main folder's .factory/runs, for a step in a git worktree (run this script
 #                         from inside the worktree). Everything listed below goes there, project.md and
@@ -69,7 +71,7 @@ plugin_root=$(cd "$script_dir/.." && pwd)
 user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
 claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
 
-ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_timeout=15m runs_arg="" schema="" check=false watch=false
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_from="" suite_timeout=15m runs_arg="" schema="" check=false watch=false
 allow=()
 
 while [ "$#" -gt 0 ]; do
@@ -86,6 +88,7 @@ while [ "$#" -gt 0 ]; do
     --max-budget) need_arg "$@"; budget=$2; shift 2 ;;
     --pretest)    need_arg "$@"; pretest=$2; shift 2 ;;
     --suite)      need_arg "$@"; suite=$2; shift 2 ;;
+    --suite-from) need_arg "$@"; suite_from=$2; shift 2 ;;
     --suite-timeout) need_arg "$@"; suite_timeout=$2; shift 2 ;;
     --runs-dir)   need_arg "$@"; runs_arg=$2; shift 2 ;;
     --schema)     need_arg "$@"; schema=$2; shift 2 ;;
@@ -215,6 +218,10 @@ timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
 [ -z "$pretest" ] || [ "$role" = test ] || die "--pretest is only for --role test"
 [ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || die "--suite is only for --role implement or fix"
+if [ -n "$suite_from" ]; then
+  [ -n "$suite" ] || die "--suite-from needs --suite"
+  suite_from=$(git rev-parse --verify --quiet "$suite_from^{commit}") || die "--suite-from must name a commit"
+fi
 if [ "$role" = judge ]; then
   [ -n "$schema" ] && [ -f "$schema" ] || die "--role judge needs --schema with an existing file"
   [ "${#allow[@]}" = 0 ] || die "--allow is not for --role judge, which has no tools"
@@ -633,10 +640,11 @@ wait "$pid" 2>/dev/null
 exit_code=$?
 child_done
 
-# The suite after an implement or fix step: only when the step finished and moved HEAD, so a failed
-# step (which the orchestrator reruns) or one that committed nothing spends no time on it.
+# The suite after an implement or fix step: only when the step finished and HEAD has moved (since
+# --suite-from, when given), so a failed step (which is rerun) or one that committed nothing spends no
+# time on it.
 if [ -n "$suite" ] && ! $timed_out && [ "$exit_code" = 0 ] &&
-   [ "$(git rev-parse HEAD 2>/dev/null)" != "$start_sha" ] &&
+   [ "$(git rev-parse HEAD 2>/dev/null)" != "${suite_from:-$start_sha}" ] &&
    grep '"type":"result"' "$log" 2>/dev/null | tail -n 1 | grep -q '"is_error":false'; then
   run_suite "$suite" $((SECONDS + suite_timeout_s))
 fi

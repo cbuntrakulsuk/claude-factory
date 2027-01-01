@@ -16,12 +16,19 @@ cat > "$out/stdin.txt"
 # $FAKE_OUT/<ticket>-<role>.{args,env,stdin}.txt, and each call adds "<ticket> <role>" to $FAKE_OUT/calls.txt.
 # A judgment's role is judge-<question>, and its script sets $structured, the answer's JSON, instead. Left
 # empty, the call ends as the real CLI does when the model never gives the shape asked for.
+# A script can also use $call, this call's number for that ticket and role (what it was sent is kept in
+# <ticket>-<role>-<call>.stdin.txt too), and $resumed, the session it continues. A resumed step's prompt
+# doesn't name its role; its session does.
 if [ -n "${FAKE_ANSWERS-}" ]; then
+  resumed=$(sed -n '/^--resume$/{n;p;}' "$out/args.txt")
   role=$(sed -n '1s/^# Factory //p' "$out/stdin.txt")
+  [ -z "$resumed" ] || role=${resumed#sess-}
   if [ "$role" = judge ]; then role="judge-$(sed -n 's/^QUESTION: //p' "$out/stdin.txt" | head -n 1)"; fi
   ticket=$(git symbolic-ref --short HEAD); ticket=${ticket#factory/}
   for f in args env stdin; do mv "$out/$f.txt" "$FAKE_OUT/$ticket-$role.$f.txt"; done
   echo "$ticket $role" >> "$FAKE_OUT/calls.txt"
+  call=$(grep -c "^$ticket $role\$" "$FAKE_OUT/calls.txt")
+  cp "$FAKE_OUT/$ticket-$role.stdin.txt" "$FAKE_OUT/$ticket-$role-$call.stdin.txt"
   answer="" structured="" script="$FAKE_ANSWERS/$ticket-$role.sh"
   [ -f "$script" ] || script="$FAKE_ANSWERS/$role.sh"
   # shellcheck disable=SC1090
@@ -65,6 +72,10 @@ case "${FAKE_MODE:-success}" in
     result '"subtype":"success","is_error":true,"api_error_status":500,"duration_ms":50,"num_turns":3,"result":"API Error: 500 while tuning the weapon balance and credits screen","session_id":"sess-500","total_cost_usd":0.01' ;;
   maxturns)
     result '"subtype":"error_max_turns","is_error":true,"duration_ms":9000,"num_turns":60,"session_id":"sess-max","total_cost_usd":0.5' ;;
+  nosession)
+    echo "No conversation found with session ID: $resumed" >&2
+    result "\"subtype\":\"error_during_execution\",\"is_error\":true,\"duration_ms\":0,\"num_turns\":0,\"session_id\":\"$resumed\",\"total_cost_usd\":0,\"errors\":[\"No conversation found with session ID: $resumed\"]"
+    exit 1 ;;
   noresult)
     echo "something broke" >&2; exit 3 ;;
   hang)

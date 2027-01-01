@@ -241,8 +241,19 @@ This starts a runner of its own for #412 and returns. The runner goes on when yo
 started it. It works in the git worktree `.factory/worktrees/412`, on the branch `factory/412`, so your
 main folder doesn't change. It implements the ticket, then reviews and tests it, and writes
 `.factory/runs/412/report.md`. It asks the `roles.runner` engine for the ticket's level, whether to test it
-and which suite failures are new; each answer and its reason is in `state.json`. For now, any failure ends the ticket as blocked, with the reason. It never
-merges, pushes, or changes anything on GitHub.
+and which suite failures are new; each answer and its reason is in `state.json`. It never merges, pushes, or changes anything on GitHub.
+
+It handles failures as `/factory:run` does, without asking anyone:
+
+- What the review, the test and the suite find goes into one fix round, then a re-test of the failed steps
+  and a review of only the fix, up to `max_fix_rounds`.
+- A step that fails or times out runs once more, and a worker that didn't commit is asked to finish. A
+  simple ticket can move to the complex engines, once.
+- A rate limit is waited out. An engine out of usage gives way to its `fallback`. With none left the ticket
+  ends as `out_of_usage`, not blocked, with its work kept. There is no command yet to pick it up again.
+- A blocked ticket keeps its worktree and branch (`on_blocked` doesn't apply), and its report says what
+  failed and what was tried.
+- Files a step leaves uncommitted are stashed (`git stash list`) and named in the report.
 
 - **Progress**: `.factory/runs/412/state.json`, and `runner.log` beside it.
 - **Starting again** is refused while the ticket has a live runner, or a branch or worktree from an earlier

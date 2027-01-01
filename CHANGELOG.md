@@ -4,7 +4,13 @@
 
 - `runner/ticket-runner.js start <ticket>`: take one ticket through implement, review and test in the
   background, in its own git worktree, ending in a short report. It goes on after the session that
-  started it closes. Any failure ends the ticket as blocked. `/factory:run` doesn't use it yet.
+  started it closes. `/factory:run` doesn't use it yet.
+- The background runner handles failures as `/factory:run` does: fix rounds with a re-test and a fix
+  review, one rerun of a failed step, one move of a simple ticket to the complex engines, waiting out rate
+  limits, and fallbacks. A blocked ticket's report says what failed and what was tried. With no fallback
+  left, a ticket ends as `out_of_usage` instead of blocked. Uncommitted leftovers are stashed.
+- `run-step.sh --suite-from <sha>`: run the suite after a step that was run again and only finished what
+  its first try had committed.
 - New role `runner` (default `sonnet`): the engine the background runner asks, in one short call without
   tools, for a ticket's level, whether to test it, and which suite failures are new. Labels and settings
   that decide come first. After two bad answers it uses complex, tested, and "the failure is new". Each

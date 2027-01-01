@@ -149,7 +149,7 @@ ticket 50; long 50 'echo "FAIL HiddenTest: expected 1"'
 ticket 51; long 51 'seq -f "error number %.0f, one of very many" 1 5000'
 for n in 49 50 51; do answer "$n-judge-failures" "$old"; done
 suite='test ! -f suite-out.txt || { cat suite-out.txt; exit 1; }'
-with_suite() { settings "{\"mode\":\"$1\",\"test_command\":\"$2\"}"; }
+with_suite() { settings "{\"max_fix_rounds\":0,\"mode\":\"$1\",\"test_command\":\"$2\"}"; }
 with_suite light "$suite"; start 41 42 43 44 47 50 51
 with_suite full "if [ ! -f ../48-again ]; then touch ../48-again; exit 124; fi; $suite"; start 48
 # From here tickets start at a commit whose suite result is kept.

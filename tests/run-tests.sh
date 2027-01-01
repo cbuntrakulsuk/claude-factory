@@ -22,6 +22,8 @@ bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
 ticket_pid=$!
 bash "$here/judgment-tests.sh" > "$tmp/judgment-tests.txt" 2>&1 &
 judgment_pid=$!
+bash "$here/recovery-tests.sh" > "$tmp/recovery-tests.txt" 2>&1 &
+recovery_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -161,6 +163,12 @@ expect "baseline is the start commit"    has "$out" "\"suite_baseline_file\":\".
 out=$(cd "$repo" && FAKE_MODE=maxturns FAKE_COMMIT=1 bash "$runner" --ticket 12 --task "$tmp/task.md" --step fix-2 \
   --role fix --engine sonnet --suite "$st" 2>"$tmp/stderr.txt"); rc=$?
 expect "failed step skips the suite"     is "$(wc -l < "$counter" | tr -d ' ')" 2
+mode=success step --step fix-2 --role fix --engine sonnet --suite "$st" --suite-from "$head1"
+expect "run again with nothing to add: --suite-from counts the failed try's commit" is "$(wc -l < "$counter" | tr -d ' ')" 3
+mode=success step --step fix-2 --role fix --engine sonnet --suite "$st" --suite-from HEAD
+expect "...and nothing since it: no suite run" has "$out" '"automated_exit_code":null'
+mode=success step --step fix-2 --role fix --engine sonnet --suite-from HEAD
+expect "--suite-from needs --suite"      is "$rc" 2
 mode=success step --step review-4 --role review --engine sonnet --suite "$st"
 expect "suite refused off implement/fix" is "$rc" 2
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m four
@@ -505,6 +513,13 @@ cat "$tmp/judgment-tests.txt"
 printf '\n'
 out=$(tail -n 1 "$tmp/judgment-tests.txt")
 expect "the judgment tests all pass"     is "$rc" 0
+
+wait "$recovery_pid"; rc=$?
+printf '\n'
+cat "$tmp/recovery-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/recovery-tests.txt")
+expect "the recovery tests all pass"     is "$rc" 0
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -37,7 +37,7 @@ wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 6
 finished() { [ -f "$runs/$1/report.md" ] && [ ! -e "$runs/$1/runner.lock" ]; }
 wait_done() { local n; for n in "$@"; do wait_until finished "$n" || printf 'ticket %s did not finish\n' "$n"; done; }
 on_step() { [ "$(state "$1" 's.step')" = "$2" ] && [ -f "$tmp/out/$1-implementer.stdin.txt" ]; }
-settings() { printf '{"roles":{"implementer":{"simple":"nope","complex":"local"}},"mode":"%s","review_and_test":"%s","allow":{"test":["Bash(it'"'"'s *:*)"]},"test_command":%s}\n' \
+settings() { printf '{"roles":{"implementer":{"simple":"nope","complex":"local"}},"max_fix_rounds":0,"mode":"%s","review_and_test":"%s","allow":{"test":["Bash(it'"'"'s *:*)"]},"test_command":%s}\n' \
   "$1" "$2" "$3" > "$main/.factory/config.json"; }
 ticket() { printf '{"number":%s,"title":"Ticket %s","body":"Do the thing.\\n\\n- [ ] It works"%s}\n' "$1" "$1" "${2-}" > "$tmp/gh/$1.json"; }
 # The warning start gives when nothing but this computer itself is in the way.
@@ -205,7 +205,7 @@ expect "a failed review blocks"          is "$(state 13 's.status+" "+s.reason')
 expect "...with its problems"            file_has "$runs/13/report.md" 'wrong number -> wrong total'
 expect "sequential: then no test"        is "$(state 13 's.tested+" "+s.steps.map(x=>x.step).join()')" 'true level-1,implement,testing-1,review-1'
 expect "no commit blocks"                file_has "$runs/14/report.md" 'Blocked: implement ended without a commit'
-expect "a failing suite blocks"          file_has "$runs/15/report.md" 'Blocked: the test suite fails after implement'
+expect "a failing suite blocks"          file_has "$runs/15/report.md" 'Blocked: the test suite fails'
 expect "an unreadable issue blocks"      file_has "$runs/99/report.md" 'Blocked: could not read issue #99'
 expect "...before a worktree is made"    [ ! -e "$main/.factory/worktrees/99" ]
 # auto tests, and both checks run to their end when one fails.
