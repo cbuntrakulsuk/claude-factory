@@ -101,6 +101,7 @@ class Scheduler {
     this.board.scheduler = { pid: process.pid, warning };
     this.held = new Set(); // tickets whose merge waits for the user, tried since the last request
     this.outOfUsage = null; // the ticket that ran out of usage since then
+    this.freshTries = new Set(); // blocked tickets queued again, which get their two merge tries again
   }
 
   save() {
@@ -168,15 +169,19 @@ class Scheduler {
         reason: null, problems: [], how_to_clear: [], // of a ticket that ended without being merged
         work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: false, report: null,
         queued: now, started: null, finished: null });
-      if (before.some((t) => t.ticket === ticket)) this.mergeAgain(board.tickets.at(-1));
+      if (before.some((t) => t.ticket === ticket)) {
+        this.mergeAgain(board.tickets.at(-1), before.find((t) => t.ticket === ticket).state === 'blocked');
+      }
     }
     this.log(`queued ${tickets.map((n) => `#${n}`).join(', ')} as ${id}${fresh.length < tickets.length ? `; already on the board: ${tickets.filter(there).filter((n) => !fresh.includes(n)).map((n) => `#${n}`).join(', ')}` : ''}`);
   }
 
-  // A ticket that was finished, and only couldn't be merged, goes back to its merge.
-  mergeAgain(entry) {
+  // A ticket that was finished, and only couldn't be merged, goes back to its merge. fresh: it was
+  // blocked, and asking for it again gives its merge fixes two new tries.
+  mergeAgain(entry, fresh = false) {
     const at = places(this.main, entry.ticket), s = readJson(at.state);
     if (!s || s.status !== 'done' || !fs.existsSync(path.join(at.worktree, '.git'))) return;
+    if (fresh) this.freshTries.add(entry.ticket);
     Object.assign(entry, { state: 'merging', step: 'merge', title: s.title, waits_for: null, reason: null, problems: [], how_to_clear: [],
       work_branch: s.work_branch, commit: s.commit, worktree: s.worktree, report: slashes(at.report), started: s.started, finished: null });
     this.log(`#${entry.ticket} is finished already, so it goes back to its merge`);
@@ -225,6 +230,7 @@ class Scheduler {
   }
   end(entry, state, changes) {
     if (state === 'out_of_usage') this.outOfUsage = entry.ticket;
+    this.freshTries.delete(entry.ticket);
     Object.assign(entry, { step: null, waits_for: null, finished: new Date().toISOString() }, changes, { state });
     this.log(`#${entry.ticket} ${state.replace(/_/g, ' ')}${entry.reason ? `: ${entry.reason}` : ''}`);
     this.save();
@@ -293,10 +299,12 @@ class Scheduler {
   }
 
   async merge(entry) {
-    const at = places(this.main, entry.ticket), state = readJson(at.state);
+    const at = places(this.main, entry.ticket);
+    let state = readJson(at.state);
     if (!state) throw new Blocked(`${slashes(at.state)} can't be read`);
     entry.waits_for = null;
     await this.untilFree(at, () => {}); // an earlier scheduler may have left a merge-fix at work
+    state = readJson(at.state) || state; // a merge-fix that was still running may have changed it
     const problems = []; // the merge's own
     const command = loadSettings(this.main).test_command;
     const report = (changes) => {
@@ -307,10 +315,14 @@ class Scheduler {
     };
     let merged;
     try {
-      // An engine ran out of usage before the fix was reviewed: that review comes first.
-      if (state.merge && state.merge.status === 'out_of_usage' && state.merge.review_pending) {
-        await this.mergeFix(entry, at, state.merge.kind, state.merge.step, state.merge.commit);
+      // A fix made before an engine ran out of usage still needs its review before anything is merged.
+      const merge = state.merge;
+      const head = merge && merge.fix_base ? git(at.worktree, 'rev-parse', '--verify', '--quiet', 'HEAD').out : '';
+      const fixCommitted = merge && merge.status === 'out_of_usage' && merge.fix_base && head && head !== merge.fix_base;
+      if (merge && merge.status === 'out_of_usage' && (merge.review_pending || fixCommitted)) {
+        await this.mergeFix(entry, at, merge.kind, merge.step, merge.commit, false);
       }
+      const fixMerge = (kind, step, work) => this.mergeFix(entry, at, kind, step, work, this.freshTries.delete(entry.ticket));
       merged = await mergeTicket({ at, workBranch: entry.work_branch, state: { problems }, log: this.log,
         progress: (step) => { entry.step = step; this.save(); },
         runSuite: command ? () => this.suite(at, command) : null,
@@ -319,8 +331,8 @@ class Scheduler {
           const now = readJson(at.state) || state;
           return commit === now.commit || fs.existsSync(path.join(at.runs, 'suite', `${work}.txt`));
         },
-        judge: (step, work) => this.mergeFix(entry, at, 'failures', step, work),
-        fixConflict: (files, work) => this.mergeFix(entry, at, 'conflict', null, work) });
+        judge: (step, work) => fixMerge('failures', step, work),
+        fixConflict: (files, work) => fixMerge('conflict', null, work) });
     } catch (e) {
       if (!e.inTheWay) report({ status: e.outOfUsage ? 'out_of_usage' : 'blocked', reason: e.message, problems: e.problems });
       throw e;
@@ -354,8 +366,8 @@ class Scheduler {
   // Starts the ticket's runner again to judge and fix a merge problem: a conflict (step null), or new suite
   // failures in that step. Resolves to the runner's `merge` record, whose status is clean or fixed, or throws
   // when the ticket is blocked or the engine ran out of usage.
-  async mergeFix(entry, at, kind, step, work) {
-    await this.runner('merge-fix', at.ticket, kind, ...(step ? [step] : []), work);
+  async mergeFix(entry, at, kind, step, work, fresh = false) {
+    await this.runner('merge-fix', at.ticket, kind, ...(step ? [step] : []), work, ...(fresh ? ['--fresh'] : []));
     await this.untilFree(at, () => {
       const s = readJson(at.state);
       if (s && s.step && s.step !== entry.step) { entry.step = s.step; this.save(); }

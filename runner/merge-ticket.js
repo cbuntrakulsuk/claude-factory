@@ -75,8 +75,13 @@ async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixCon
           log(`the suite has no result at ${work} yet, so it runs there too`);
           stashLeftovers(at, state, 'merge', log);
           gitOrFail(at.worktree, 'checkout', '--quiet', '--detach', work);
-          await runSuite();
+          const baseline = await runSuite();
           tidy(at, work, state, log);
+          if (baseline.commit !== work) throw new Blocked(`the suite ran at ${baseline.commit} instead of ${work}`);
+          if (!fs.existsSync(path.join(at.runs, 'suite', `${work}.txt`))) {
+            throw new Blocked(`the test suite ${baseline.code === 124 ? 'ran out of time' : `ended with exit code ${baseline.code}`} at ${work}, ` +
+              "so a failure there can't be told from a new one");
+          }
         }
         progress('failures');
         const found = await judge(ran.step, work);

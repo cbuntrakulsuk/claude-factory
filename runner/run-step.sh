@@ -505,10 +505,12 @@ run_watched() { # as start_child, in the child, elsewhere
   local self=${BASHPID:-} found start=""
   # shellcheck disable=SC2016
   [ -n "$self" ] || self=$(exec sh -c 'echo "$PPID"')
-  if [ -z "$(process_of "$self")" ]; then
+  found=$(process_of "$self")
+  if [ -z "$found" ]; then
     printf 'run-step: not started: processes cannot be listed\n' > "${4:-$3}"
     exit 1
   fi
+  case "$found" in "$$ "*) start=${found#* } ;; esac # known before the watcher starts, in case this script ends first
   # Started through a subshell that exits at once, in a group of its own, so killing this script's
   # group doesn't take the watcher along. While this script lives, it is the child's parent.
   set -m

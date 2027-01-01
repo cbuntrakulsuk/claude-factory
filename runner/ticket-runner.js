@@ -334,6 +334,8 @@ ${bullets(problems)}
 // merge-fix: judge a merge problem and, when there is one, fix it and have the fix reviewed. See the top of
 // this file. kind is 'failures' (given: step, work commit) or 'conflict' (given: work commit).
 async function mergeFix(at, kind, given, answer) {
+  const fresh = given[given.length - 1] === '--fresh';
+  if (fresh) given = given.slice(0, -1);
   const log = logTo(at.log);
   const refuse = (refusal) => answer({ ok: false, ticket: at.ticket, ...refusal });
   const got = locks.acquire(at.lock);
@@ -353,8 +355,14 @@ async function mergeFix(at, kind, given, answer) {
     const save = saver(at, state);
     const uncommitted = uncommittedIn(at, save);
     const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
-    const last = state.merge && state.merge.kind === kind ? state.merge : {};
-    const resumeReview = last.status === 'out_of_usage' && last.review_pending;
+    if (fresh) state.merge_tries = 0; // asked for again after the last tries
+    const last = !fresh && state.merge && state.merge.kind === kind ? state.merge : {};
+    // A review cut off by running out of usage continues where it stopped. So does a fix step that made
+    // its commit before the engine ran out: its review is still due.
+    const pendingReview = last.status === 'out_of_usage' && !!last.review_pending;
+    const headNow = git(at.worktree, 'rev-parse', '--verify', '--quiet', 'HEAD').out;
+    const committedCutOff = last.status === 'out_of_usage' && !pendingReview && last.fix_base && headNow && headNow !== last.fix_base;
+    const resumeReview = pendingReview || !!committedCutOff;
     const info = { kind, step: stepName, commit: kind === 'failures' ? summary.commit : work, status: 'checking',
       files: resumeReview ? last.files || [] : [],
       suite_failures: resumeReview ? last.suite_failures || [] : [], suite_old_failures: resumeReview ? last.suite_old_failures || [] : [],
@@ -405,19 +413,25 @@ async function mergeFix(at, kind, given, answer) {
       }
 
       let problems = resumeReview ? [...(last.problems || [])] : [], lastFailure = '';
-      let pendingReview = resumeReview;
-      while (pendingReview || (state.merge_tries || 0) < MAX_MERGE_TRIES) {
-        const attempt = pendingReview ? (state.merge_tries || 1) : (state.merge_tries || 0) + 1;
+      let reviewNext = resumeReview;
+      while (reviewNext || (state.merge_tries || 0) < MAX_MERGE_TRIES) {
         const conflict = kind === 'conflict';
-        const fixName = `fix-merge-${attempt}`, reviewName = `review-merge-${attempt}`;
-        let from;
-        if (pendingReview) {
-          // The fix commit was made before an engine ran out of usage, so only its review is left.
+        let attempt, from;
+        if (reviewNext) {
+          // The fix commit is there, made before an engine ran out of usage: only its review is left.
+          attempt = pendingReview ? (state.merge_tries || 1) : (state.merge_tries || 0) + 1;
+          if (!pendingReview) save({ merge_tries: attempt });
           from = info.fix_base || gitOrFail(at.worktree, 'rev-parse', 'HEAD');
-          pendingReview = false;
+          reviewNext = false;
+          if (conflict && !info.merge_commit) {
+            const merges = git(at.worktree, 'rev-list', '--merges', '--reverse', `${from}..HEAD`).out.split('\n').filter(Boolean);
+            if (merges.length) record({ merge_commit: merges[0], conflict_base: gitOrFail(at.worktree, 'rev-parse', `${merges[0]}^1`) });
+          }
         } else {
+          attempt = (state.merge_tries || 0) + 1;
+          const fixName = `fix-merge-${attempt}`;
           from = gitOrFail(at.worktree, 'rev-parse', 'HEAD');
-          save({ merge_tries: attempt, step: fixName });
+          save({ step: fixName });
           record({ fix_base: from, review_pending: false });
           const merging = conflict && git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
           const previous = problems.length ? `\nThe last try did not get past the review. Fix these problems as well:\n${bullets(problems)}\n` : '';
@@ -430,12 +444,14 @@ async function mergeFix(at, kind, given, answer) {
             fixed = await step(fixName, 'fix', fixer ? 'fixer' : 'implementer', task, [], {
               from, unfinished: conflict ? finishMerge(at, uncommitted, from) : uncommitted(from) });
           } catch (e) {
-            if (!(e instanceof StepFailed)) throw e;
+            if (!(e instanceof StepFailed)) throw e; // out of usage doesn't use up a try
+            save({ merge_tries: attempt });
             lastFailure = e.message;
             tried(`${fixName} failed: ${e.message}`);
             problems = e.problems && e.problems.length ? e.problems : [e.message];
             continue;
           }
+          save({ merge_tries: attempt });
           stashLeftovers(at, state, fixName, log);
           tried(`${fixName} on ${fixed.engine}, ${conflict ? 'resolved the conflict' : `for ${problem.failures.length} failure${problem.failures.length === 1 ? '' : 's'}`}`);
           save({ notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...fixed.section('WHAT TO TEST').map(item)] });
@@ -445,6 +461,7 @@ async function mergeFix(at, kind, given, answer) {
             if (merges.length) record({ merge_commit: merges[0], conflict_base: gitOrFail(at.worktree, 'rev-parse', `${merges[0]}^1`) });
           }
         }
+        const reviewName = `review-merge-${attempt}`;
         const reviewTask = conflict
           ? conflictReviewTask(ticketText, state.work_branch, info.conflict_base, info.merge_commit, problem.files, problems)
           : fixReviewTask(ticketText, from, problems.length ? problems : problem.failures);
@@ -856,8 +873,11 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
 const [command, number, ...rest] = process.argv.slice(2);
 const ticket = /^[1-9]\d*$/.test(number || '') ? Number(number) : 0;
 const isSha = (text) => /^[0-9a-f]{40,64}$/.test(text);
-const isMergeFix = (args) => (args[0] === 'failures' && args.length === 3 && /^merge-\d+$/.test(args[1]) && isSha(args[2])) ||
-  (args[0] === 'conflict' && args.length === 2 && isSha(args[1]));
+const isMergeFix = (args) => {
+  if (args[args.length - 1] === '--fresh') args = args.slice(0, -1);
+  return (args[0] === 'failures' && args.length === 3 && /^merge-\d+$/.test(args[1]) && isSha(args[2])) ||
+    (args[0] === 'conflict' && args.length === 2 && isSha(args[1]));
+};
 if (command === 'start' && ticket && (!rest.length || (rest.length === 2 && rest[0] === '--branch' && rest[1]))) {
   printAnswer(start(ticket, 'start', ...rest.slice(1)), 'Not started');
 } else if (command === 'merge-fix' && ticket && isMergeFix(rest)) {

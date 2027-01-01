@@ -294,7 +294,7 @@ if [ "$part" = files ]; then
 fi
 
 # Each test adds its own files on the work branch, so they don't depend on one another.
-issue 81 82 83 84 85 86 87
+issue 81 82 83 84 85 86 87 88
 new_file() { printf '%s\n' "$2" > "$main/$1"; git_main add "$1"; commit_main "add $1"; }
 
 echo "A conflict goes back to the runner, which fixes it and has the fix reviewed"
@@ -446,6 +446,10 @@ if [ "$call" = 1 ]; then
   echo NewTest > "$FAKE_MAIN/fails.txt"; git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qm 'Work (#80)'
   answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
+elif [ "$call" -ge 4 ]; then
+  : > fails.txt; git add fails.txt; git commit -qm "Fix after queueing again (#$ticket)"
+  answer="SUMMARY: Fixed the failure.
+COMMIT: $(git rev-parse HEAD)"
 else
   echo "try $call" > attempts.txt; git add attempts.txt; git commit -qm "Try to fix the failure (#$ticket)"
   answer="SUMMARY: Tried to fix it.
@@ -461,9 +465,11 @@ expect "...and the work branch is unchanged since then" is "$(git_main log -1 --
 expect "...with nothing of the ticket on it" is "$(git_main ls-tree --name-only work attempts.txt)" ""
 expect "...two tries don't count as fix rounds" is "$(get "$runs/86/state.json" 's.merge_tries+" "+s.fix_rounds')" '2 0'
 expect "...and it was judged after each try" is "$(grep -c '^86 judge-failures$' "$tmp/out/calls.txt")" 3
+ask queue 86; wait_until idle
+expect "a blocked ticket queued again gets its tries again" is "$(ticket 86 't.state')" merged
+expect "...after one fresh try"          is "$(get "$runs/86/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed 1 0'
 
 echo "A fix review cut off by running out of usage happens when it resumes"
-: > "$main/fails.txt"; git_main add fails.txt; commit_main 'tests pass again'
 new_file g.txt base
 cat > "$tmp/answers/87-implementer.sh" <<'S'
 if [ "$call" = 1 ]; then
@@ -497,5 +503,31 @@ expect "...the suite passes"             file_has "$runs/87/report.md" 'The test
 expect "...without fixing again"         is "$(grep -c '^87 implementer$' "$tmp/out/calls.txt")" 2
 expect "...after a fix review"           file_has "$tmp/out/87-reviewer-3.stdin.txt" 'This is a fix review'
 expect "...and one try in all"           is "$(get "$runs/87/state.json" 's.merge.status+" "+s.merge.review_pending+" "+s.merge_tries')" 'fixed false 1'
+
+echo "A fix step that commits and then runs out of usage is still reviewed when it resumes"
+new_file h.txt base
+cat > "$tmp/answers/88-implementer.sh" <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > h.txt; git add h.txt; git commit -qm "Work (#$ticket)"
+  echo work > "$FAKE_MAIN/h.txt"; git -C "$FAKE_MAIN" commit -qam 'Work (#80)'
+  answer="SUMMARY: Ticket $ticket works.
+COMMIT: $(git rev-parse HEAD)"
+else
+  printf 'work\nticket\n' > h.txt; git add h.txt; git commit -q --no-edit
+  FAKE_MODE=credit
+fi
+S
+ask queue 88; wait_until idle
+expect "the ticket ends as out of usage" is "$(ticket 88 't.state')" out_of_usage
+expect "...the fix commit made, no try used up" is "$(get "$runs/88/state.json" 's.merge.status+" "+s.merge.review_pending+" "+s.merge_tries+" "+s.fix_rounds')" 'out_of_usage false 0 0'
+expect "...and the work branch unchanged" is "$(git_main log -1 --format=%s work) $(git_main show work:h.txt)" 'Work (#80) work'
+expect "...and no review of the fix yet" is "$(grep -c '^88 reviewer$' "$tmp/out/calls.txt")" 1
+ask resume; wait_until idle
+expect "on resume its fix is reviewed and merged" is "$(ticket 88 't.state')" merged
+expect "...with the resolution kept"     is "$(git_main show work:h.txt | tr '\n' ' ')" 'work ticket '
+expect "...after one try"                is "$(get "$runs/88/state.json" 's.merge.status+" "+s.merge.review_pending+" "+s.merge_tries')" 'fixed false 1'
+expect "...the review is a conflict fix review" file_has "$tmp/out/88-reviewer-2.stdin.txt" 'conflict fix review'
+expect "...naming the merge commit"      file_has "$tmp/out/88-reviewer-2.stdin.txt" "MERGE: $(git_main rev-parse work)"
+expect "...without fixing a second time" is "$(grep -c '^88 implementer$' "$tmp/out/calls.txt")" 2
 
 finish
