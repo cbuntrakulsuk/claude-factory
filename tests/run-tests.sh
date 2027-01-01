@@ -24,6 +24,10 @@ bash "$here/judgment-tests.sh" > "$tmp/judgment-tests.txt" 2>&1 &
 judgment_pid=$!
 bash "$here/recovery-tests.sh" > "$tmp/recovery-tests.txt" 2>&1 &
 recovery_pid=$!
+bash "$here/merge-tests.sh" > "$tmp/merge-tests.txt" 2>&1 &
+merge_pid=$!
+bash "$here/scheduler-tests.sh" > "$tmp/scheduler-tests.txt" 2>&1 &
+scheduler_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -520,6 +524,20 @@ cat "$tmp/recovery-tests.txt"
 printf '\n'
 out=$(tail -n 1 "$tmp/recovery-tests.txt")
 expect "the recovery tests all pass"     is "$rc" 0
+
+wait "$merge_pid"; rc=$?
+printf '\n'
+cat "$tmp/merge-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/merge-tests.txt")
+expect "the merge tests all pass"        is "$rc" 0
+
+wait "$scheduler_pid"; rc=$?
+printf '\n'
+cat "$tmp/scheduler-tests.txt"
+printf '\n'
+out=$(grep 'tests passed' "$tmp/scheduler-tests.txt")
+expect "the scheduler tests all pass"    is "$rc" 0
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

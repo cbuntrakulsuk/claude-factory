@@ -1,0 +1,389 @@
+#!/usr/bin/env node
+// scheduler.js: run queued tickets in the background, one at a time, and merge each one that passes.
+//
+// Usage (from the project's main folder):
+//   node scheduler.js queue <ticket>...    queue these tickets, as one command, for the branch you are on
+//   node scheduler.js resume               go on with what is left, such as a merge your files were in the way of
+//
+// Each writes one request file to .factory/runs/requests/, starts the scheduler if it isn't running, and
+// prints one JSON line:
+//   {"ok":true,"request":"<id>","scheduler":<process id>,"board":"<path>","warning":null}
+//   {"ok":false,"refused":"lock|setup","problem":"...","how_to_clear":["..."]}
+// Exit codes: 0 asked, 1 refused (a request that was written is kept, and carried out by the next scheduler),
+// 2 bad usage. A request is { "version": 1, "kind": "queue", "tickets": [12, 13], "work_branch": "..." } or
+// { "version": 1, "kind": "resume" }.
+//
+// The scheduler is a process of its own that goes on when the session that started it closes. For each
+// ticket it starts a runner (ticket-runner.js) and merges the ticket when that ends as done (see
+// merge-ticket.js). It doesn't judge a failing suite: the ticket's runner does. A conflict or a new failure
+// blocks the ticket, which leaves the work branch as it was. A ticket that is already on the board is not
+// queued twice, unless it ended as blocked or out of usage. It ends when nothing can go on, and a new one
+// continues from the board. Nothing is pushed.
+//
+// Writes, under .factory/runs/:
+//   status/board.json   every ticket and command; only the scheduler writes it, whole. See newBoard and queue
+//   scheduler.lock      the live scheduler (see process-lock.js); removed at the end
+//   scheduler.log       what it did
+//   <ticket>/report.md  again, once the ticket is merged or its merge failed
+//   <ticket>/merge-<n>.*  the suite after a merge (see run-step.sh --role suite)
+//
+// Environment: as ticket-runner.js. Runners get the environment of the command that started the scheduler.
+
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const locks = require('./process-lock.js');
+const { reportText } = require('./report.js');
+const { mergeTicket, removeWorktree, pause } = require('./merge-ticket.js');
+const { WINDOWS, Blocked, slashes, git, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
+  launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, findBash, spawnBash } = require('./common.js');
+
+const VERSION = 1;
+function files(main) {
+  const runs = path.join(main, '.factory', 'runs');
+  return { runs, requests: path.join(runs, 'requests'), board: path.join(runs, 'status', 'board.json'),
+    lock: path.join(runs, 'scheduler.lock'), log: path.join(runs, 'scheduler.log') };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The caller's side: write a request, and see that a scheduler runs.
+// ---------------------------------------------------------------------------------------------
+function ask(kind, tickets) {
+  const refuse = (problem) => ({ ok: false, refused: 'setup', problem, how_to_clear: [] });
+  const { main, problem } = mainFolder(`${kind} tickets`);
+  if (problem) return refuse(problem);
+  // One scheduler for a repository, so always the same folder.
+  const folders = ['--absolute-git-dir', '--git-common-dir'].map((f) => path.resolve(main, git(main, 'rev-parse', f).out));
+  if (folders[0] !== folders[1]) return refuse(`this is a git worktree; ${kind} tickets from the main folder`);
+  const request = { version: VERSION, kind };
+  if (kind === 'queue') {
+    request.tickets = tickets;
+    request.work_branch = git(main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+    if (!request.work_branch) return refuse('the main folder is not on a branch; switch to the work branch first');
+  }
+  const at = files(main);
+  process.chdir(main);
+  ignoredFolder(at.runs);
+  fs.mkdirSync(at.requests, { recursive: true });
+  // In the order they were written.
+  const id = `${new Date().toISOString().replace(/\D/g, '')}-${crypto.randomBytes(4).toString('hex')}`;
+  locks.writeWhole(path.join(at.requests, `${id}.json`), JSON.stringify(request) + '\n');
+  // A live scheduler looks for requests once more after it gives up its lock, so it can't miss this one.
+  const answer = locks.holder(at.lock) === 'owner' ? { ok: true, pid: (readJson(at.lock) || {}).pid, warning: null }
+    : launch(__filename, ['_run'], { folder: at.runs, what: 'scheduler', log: at.log });
+  if (!answer.ok) return { ...answer, problem: `${answer.problem} (The request is kept for when a scheduler runs.)` };
+  return { ok: true, request: id, scheduler: answer.pid, board: slashes(at.board), warning: answer.warning };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scheduler.
+// ---------------------------------------------------------------------------------------------
+// scheduler: { pid, warning } while one runs. commands: { id, requested, tickets, already_on_board }.
+const newBoard = () => ({ version: VERSION, updated: null, scheduler: null, commands: [], tickets: [] });
+const ENDED = ['merged', 'blocked', 'skipped', 'out_of_usage'];
+
+function loadBoard(file) {
+  if (!fs.existsSync(file)) return newBoard();
+  const board = readJson(file);
+  if (!board || !Array.isArray(board.tickets) || !Array.isArray(board.commands)) throw new Error(`${slashes(file)} can't be read; move it away to start a new one`);
+  if (board.version !== VERSION) throw new Error(`${slashes(file)} has format version ${board.version}, and this scheduler knows only ${VERSION}`);
+  return board;
+}
+
+class Scheduler {
+  constructor(main, lock, log, warning) {
+    Object.assign(this, { main, lock, log, at: files(main), written: null });
+    this.board = loadBoard(this.at.board);
+    this.board.scheduler = { pid: process.pid, warning };
+    this.held = new Set(); // tickets whose merge waits for the user, tried since the last request
+  }
+
+  save() {
+    const active = this.board.tickets.find((t) => ['running', 'merging'].includes(t.state) && !this.held.has(t.ticket));
+    for (const t of this.board.tickets.filter((one) => one.state === 'waiting')) {
+      t.waits_for = active ? { tickets: [active.ticket], files: [], why: 'one ticket runs at a time' } : null;
+    }
+    const text = JSON.stringify(this.board);
+    if (text === this.written) return;
+    fs.mkdirSync(path.dirname(this.at.board), { recursive: true });
+    locks.writeWhole(this.at.board, withoutSecrets(JSON.stringify({ ...this.board, updated: new Date().toISOString() }, null, 2)) + '\n');
+    this.written = text;
+  }
+
+  // Carries out the requests there are, in order. False if there were none.
+  takeRequests() {
+    const names = requestsIn(this.at.requests);
+    for (const name of names) {
+      const file = path.join(this.at.requests, name), request = readJson(file);
+      if (!request) { // perhaps it is still being written
+        let age;
+        try { age = Date.now() - fs.statSync(file).mtimeMs; } catch { continue; }
+        if (age > 5000) this.setAside(file, 'it is not JSON');
+        continue;
+      }
+      const wrong = this.carryOut(name.replace(/\.json$/, ''), request);
+      if (wrong) this.setAside(file, wrong); else locks.remove(file);
+    }
+    return names.length > 0;
+  }
+  setAside(file, why) {
+    this.log(`request ${path.basename(file)} is set aside as .bad: ${why}`);
+    locks.patiently(() => fs.renameSync(file, `${file}.bad`));
+  }
+  // Returns what is wrong with the request, if anything.
+  carryOut(id, request) {
+    if (request.version !== VERSION) return `its version is ${request.version}, not ${VERSION}`;
+    if (request.kind === 'resume') this.log('resume');
+    else if (request.kind === 'queue') {
+      const { tickets } = request;
+      if (!Array.isArray(tickets) || !tickets.length || !tickets.every((n) => Number.isSafeInteger(n) && n > 0)) return 'its tickets are not a list of numbers';
+      this.queue(id, [...new Set(tickets)], request.work_branch || null);
+    } else return `its kind is ${request.kind}`;
+    this.held.clear();
+    this.save();
+    return null;
+  }
+  queue(id, tickets, workBranch) {
+    const { board } = this;
+    if (board.commands.some((c) => c.id === id)) return; // carried out just before a scheduler was ended
+    const there = (n) => board.tickets.some((t) => t.ticket === n && !['blocked', 'out_of_usage'].includes(t.state));
+    const fresh = tickets.filter((n) => !there(n)), now = new Date().toISOString();
+    board.commands.push({ id, requested: now, tickets: fresh, already_on_board: tickets.filter(there) });
+    board.tickets = board.tickets.filter((t) => !fresh.includes(t.ticket));
+    for (const ticket of fresh) {
+      const at = places(this.main, ticket);
+      board.tickets.push({ ticket, title: '', command: id, state: 'waiting', step: null,
+        waits_for: null, // { tickets, files, why }: what it waits for, and files of the user's that are in the way
+        reason: null, problems: [], how_to_clear: [], // of a ticket that ended without being merged
+        work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: false, report: null,
+        queued: now, started: null, finished: null });
+    }
+    this.log(`queued ${tickets.map((n) => `#${n}`).join(', ')} as ${id}${fresh.length < tickets.length ? `; already on the board: ${tickets.filter(there).filter((n) => !fresh.includes(n)).map((n) => `#${n}`).join(', ')}` : ''}`);
+  }
+
+  // Until nothing can go on.
+  async run() {
+    for (let idle = 0; ;) {
+      this.takeRequests();
+      const entry = this.next();
+      if (entry) {
+        idle = 0;
+        await this.take(entry);
+        await this.cleanUp();
+        continue;
+      }
+      const clean = await this.cleanUp();
+      if (this.next()) continue; // queued just now
+      if (requestsIn(this.at.requests).length) await pause(300);
+      else if (!clean && ++idle < 4) await pause(1000);
+      else break;
+    }
+    this.board.scheduler = null;
+    this.save();
+  }
+  next() {
+    const first = (state) => this.board.tickets.find((t) => t.state === state && !this.held.has(t.ticket));
+    return first('running') || first('merging') || first('waiting');
+  }
+
+  // One ticket, until it is merged, has ended otherwise, or waits for the user.
+  async take(entry) {
+    try {
+      if (entry.state !== 'merging') await this.runTicket(entry);
+      if (entry.state === 'merging') await this.merge(entry);
+    } catch (e) {
+      if (e.inTheWay) {
+        this.held.add(entry.ticket);
+        Object.assign(entry, { step: null, waits_for: { tickets: [], ...e.inTheWay } });
+        this.log(`#${entry.ticket} can't be merged now: ${e.message}${e.inTheWay.files.length ? `: ${e.inTheWay.files.join(', ')}` : ''}`);
+        return this.save();
+      }
+      if (!(e instanceof Blocked) && !e.outOfUsage) this.log(e.stack);
+      this.end(entry, e.outOfUsage ? 'out_of_usage' : 'blocked', { reason: e.message, problems: e.problems || [], how_to_clear: e.howToClear || [] });
+    }
+  }
+  end(entry, state, changes) {
+    Object.assign(entry, { step: null, waits_for: null, finished: new Date().toISOString() }, changes, { state });
+    this.log(`#${entry.ticket} ${state.replace(/_/g, ' ')}${entry.reason ? `: ${entry.reason}` : ''}`);
+    this.save();
+  }
+
+  async runTicket(entry) {
+    const at = places(this.main, entry.ticket);
+    const state = () => { const s = readJson(at.state); return s && entry.started && s.started >= entry.started ? s : null; }; // not an earlier run's
+    // A scheduler that was ended may have left its runner at work, or finished.
+    if (!state() && !(entry.started && locks.holder(at.lock))) {
+      Object.assign(entry, { state: 'running', step: 'start', waits_for: null, started: new Date().toISOString() });
+      this.save();
+      this.log(`starting a runner for #${entry.ticket}`);
+      await this.runner('start', entry.ticket, ...(entry.work_branch ? ['--branch', entry.work_branch] : []));
+    }
+    await this.untilFree(at, () => {
+      const s = state();
+      if (s) Object.assign(entry, { title: s.title, step: s.step, work_branch: s.work_branch, commit: s.commit, worktree: s.worktree });
+      this.save();
+    });
+    const s = state();
+    if (!s || s.status === 'running') throw new Blocked(`its runner ended before it was finished; see ${slashes(at.log)}`);
+    entry.report = slashes(at.report);
+    if (s.status !== 'done') {
+      return this.end(entry, s.status, { reason: s.reason, problems: s.problems, worktree: fs.existsSync(at.worktree) ? entry.worktree : null });
+    }
+    Object.assign(entry, { state: 'merging', step: 'merge' });
+    this.save();
+  }
+
+  // Runs ticket-runner.js, which answers once its runner has the ticket or refused it.
+  async runner(...args) {
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(__dirname, 'ticket-runner.js'), ...args.map(String)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      let text = '';
+      child.stdout.on('data', (d) => { text += d; });
+      child.on('error', reject);
+      child.on('close', () => resolve(text));
+    });
+    let answer;
+    try { answer = JSON.parse(out); } catch { throw new Error('the runner gave no answer'); }
+    if (!answer.ok) throw Object.assign(new Blocked(answer.problem), { howToClear: answer.how_to_clear });
+  }
+  // Waits until no runner has the ticket. look: called now and then meanwhile, and once at the end.
+  async untilFree(at, look) {
+    for (let checked = Date.now(); fs.existsSync(at.lock); await pause(500)) {
+      look();
+      // Whether the process is really still the runner takes longer to find out.
+      const { pid } = readJson(at.lock) || {};
+      let gone = false;
+      try { if (pid) process.kill(pid, 0); } catch (e) { gone = e.code === 'ESRCH'; }
+      if (Date.now() - checked < (gone ? 2000 : 60000)) continue;
+      if (!locks.holder(at.lock)) break;
+      checked = Date.now();
+    }
+    look();
+  }
+
+  async merge(entry) {
+    const at = places(this.main, entry.ticket), state = readJson(at.state);
+    if (!state) throw new Blocked(`${slashes(at.state)} can't be read`);
+    entry.waits_for = null;
+    const problems = []; // the merge's own
+    const command = loadSettings(this.main).test_command;
+    const report = (changes) => {
+      const now = readJson(at.state) || state; // judging a suite may have added to it
+      locks.writeWhole(at.report, withoutSecrets(reportText(at, { ...now, ...changes, problems: [...(changes.problems || []), ...problems, ...now.problems] })));
+    };
+    let merged;
+    try {
+      merged = await mergeTicket({ at, workBranch: entry.work_branch, state: { problems }, log: this.log,
+        progress: (step) => { entry.step = step; this.save(); },
+        runSuite: command ? () => this.suite(at, command) : null,
+        judge: (step, work) => this.judge(at, step, work) });
+    } catch (e) {
+      if (!e.inTheWay) report({ status: e.outOfUsage ? 'out_of_usage' : 'blocked', reason: e.message, problems: e.problems });
+      throw e;
+    }
+    report({ status: 'merged', commit: merged.commit, merged_suite: merged.suite, suite_old_failures: merged.old_failures,
+      ...(merged.suite && merged.suite !== 'none' ? { suite: 'pass' } : {}) });
+    this.end(entry, 'merged', { commit: merged.commit, problems });
+  }
+
+  async suite(at, command) {
+    findBash();
+    let n = 1;
+    while (fs.existsSync(path.join(at.folder, `merge-${n}.runner.txt`))) n++;
+    const step = `merge-${n}`, output = path.join(at.folder, `${step}.runner.txt`);
+    this.log(`#${at.ticket}: the suite, as ${step}`);
+    const to = fs.openSync(output, 'w');
+    let ended;
+    try {
+      const child = spawnBash([path.join(__dirname, 'run-step.sh'), '--ticket', String(at.ticket), '--step', step, '--role', 'suite',
+        '--runs-dir', at.runs].map(slashes).concat('--suite', command), { cwd: at.worktree, stdio: ['ignore', to, to] });
+      ended = new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); });
+      ended.catch(() => {}); // it is awaited below
+      if (child.pid) this.lock.addStep(step, child.pid);
+    } finally { fs.closeSync(to); }
+    try { await ended; } finally { this.lock.removeStep(step); }
+    const summary = readJson(path.join(at.folder, `${step}.summary.json`));
+    if (!summary || summary.automated_exit_code === null) throw new Blocked(`the test suite did not run: ${lastLines(readText(output), 3)}`);
+    return { step, code: summary.automated_exit_code, commit: summary.commit };
+  }
+  async judge(at, step, work) {
+    await this.runner('check-merge', at.ticket, step, work);
+    await this.untilFree(at, () => {});
+    const { merge } = readJson(at.state) || {};
+    if (!merge || merge.step !== step || merge.status === 'checking') throw new Blocked(`its runner ended before it had judged the test suite; see ${slashes(at.log)}`);
+    if (merge.status === 'out_of_usage') throw Object.assign(new Error(merge.suite_reason), { outOfUsage: merge.out_of_usage });
+    return { failures: merge.suite_failures, old_failures: merge.suite_old_failures };
+  }
+
+  // Removes the worktrees of merged tickets. False if one is left for later.
+  async cleanUp() {
+    let all = true;
+    for (const entry of this.board.tickets.filter((t) => t.state === 'merged' && t.worktree)) {
+      const at = places(this.main, entry.ticket);
+      try {
+        await removeWorktree(at, { commit: entry.commit, begun: entry.removing, state: entry, log: this.log,
+          onBegin: () => { entry.removing = true; this.save(); } });
+        Object.assign(entry, { worktree: null, removing: false });
+      } catch (e) {
+        all = false;
+        this.log(`the worktree of #${entry.ticket} can't be removed yet: ${e.message}`);
+      }
+      this.save();
+    }
+    return all;
+  }
+}
+
+function requestsIn(folder) {
+  try { return fs.readdirSync(folder).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
+}
+
+async function schedule(main, answer, warning) {
+  const at = files(main);
+  const log = (line) => fs.appendFileSync(at.log, withoutSecrets(`${new Date().toISOString()} ${line}\n`));
+  process.on('uncaughtException', (e) => { log(`crashed: ${e.stack}`); process.exit(1); });
+  const yes = (pid) => { if (!answer.done) answer({ ok: true, pid, warning }); };
+  do {
+    let got;
+    while (!(got = locks.acquire(at.lock)).lock) {
+      if (got.by === 'owner') return yes(got.holder.pid);
+      if (got.by === 'unreadable') {
+        return answer.done || answer({ ok: false, refused: 'lock', problem: `${slashes(at.lock)} is there but isn't readable as a lock, so a scheduler may be live.`,
+          how_to_clear: [`See whether a process with "scheduler.js" and "_run" runs: ${WINDOWS ? 'Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" | Select-Object ProcessId, CommandLine' : 'ps -A -o pid,args | grep scheduler'}`,
+            'Only if none does, delete that file and ask again.'] });
+      }
+      yes(process.pid); // the last scheduler's suite run still goes on; it ends by itself
+      await pause(1000);
+    }
+    let timer;
+    try {
+      const scheduler = new Scheduler(main, got.lock, log, warning);
+      log(`started as process ${process.pid}`);
+      scheduler.takeRequests();
+      scheduler.save();
+      yes(process.pid);
+      timer = setInterval(() => scheduler.takeRequests(), 500);
+      await scheduler.run();
+      log('nothing is left that can go on');
+    } finally { clearInterval(timer); got.lock.release(); }
+  } while (requestsIn(at.requests).length); // written after the last look, when the lock still said someone would
+}
+
+// ---------------------------------------------------------------------------------------------
+const [command, ...given] = process.argv.slice(2);
+const numbers = given.filter((n) => /^#?[1-9]\d*$/.test(n)).map((n) => Number(n.replace('#', '')));
+if (command === 'queue' && numbers.length && numbers.length === given.length) {
+  printAnswer(ask('queue', [...new Set(numbers)]), 'Not queued');
+} else if (command === 'resume' && !given.length) {
+  printAnswer(ask('resume'), 'Not resumed');
+} else if (command === '_run' && given.length === 1) {
+  delete process.env.FACTORY_WATCH;
+  const answer = answerer(given[0]), main = process.cwd();
+  schedule(main, answer, outliveWarning(`${given[0]}.job`, 'scheduler')).catch((e) => {
+    fs.appendFileSync(files(main).log, withoutSecrets(`${new Date().toISOString()} ${e.stack}\n`));
+    if (!answer.done) answer({ ok: false, refused: 'setup', problem: e.message, how_to_clear: [] });
+    process.exitCode = 1;
+  });
+} else printUsage(__filename);

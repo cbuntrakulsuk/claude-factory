@@ -4,11 +4,14 @@
 # Usage (from anywhere inside the project's git repository):
 #   run-step.sh --ticket 12 --step implement --role implement --engine sonnet --task <file> [options]
 #   run-step.sh --check --engine deepseek        resolve an engine and report on it; runs nothing
+#   run-step.sh --ticket 12 --step merge-1 --role suite --suite <command> [--suite-timeout <t>] [--runs-dir <dir>]
+#                         only run the test suite, at the current commit: no worker, engine or task. It reuses and
+#                         keeps results as below, and its short summary has the automated_* fields
 #
 # Required for a step:
 #   --ticket <n>          GitHub issue number
 #   --step <name>         name for this step's files, e.g. implement, review-1, test-2, fix-1
-#   --role <role>         implement | fix | review | test | judge (decides prompt, permissions and limits)
+#   --role <role>         implement | fix | review | test | judge | suite (decides prompt, permissions and limits)
 #   --engine <name>       an engine file name, without .env (see README.md, Engines)
 #   --task <file>         markdown with this step's task: ticket text, BASE, what to test, problems
 # Options:
@@ -64,6 +67,8 @@ set -uo pipefail
 
 die() { printf 'run-step: %s\n' "$*" >&2; exit 2; }
 need_arg() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
+jstr() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=$(printf '%s' "$s" | tr '\r\n\t' '   '); printf '"%s"' "$s"; }
+jnum() { case "$1" in ''|null|*[!0-9.eE+-]*) printf 'null' ;; *) printf '%s' "$1" ;; esac; }
 join_by() { local sep=$1 out="" item; shift; for item in "$@"; do out="${out:+$out$sep}$item"; done; printf '%s' "$out"; }
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -99,6 +104,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$role" = suite ]; then
+  [ -z "$engine$task$resume$pretest$schema" ] && ! $check || die "--role suite takes only --suite, --suite-timeout and --runs-dir"
+  engine=none
+fi
 [ -n "$engine" ] || die "--engine is required"
 [[ "$engine" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad engine name: $engine"
 
@@ -129,6 +138,7 @@ engine_file=""
 for dir in "$main_root/.factory/engines" "$user_dir/engines" "$plugin_root/engines"; do
   if [ -f "$dir/$engine.env" ]; then engine_file="$dir/$engine.env"; break; fi
 done
+[ "$role" != suite ] || engine_file=/dev/null
 [ -n "$engine_file" ] || die "engine '$engine' not found. Looked for $engine.env in .factory/engines/, $user_dir/engines/ and the plugin's engines/. Copy one from the plugin's engines/examples/."
 
 eng_keys=() eng_vals=()
@@ -205,9 +215,10 @@ case "$role" in
   review)    role_prompt=reviewer;    d_turns=60;  d_timeout=20m ;;
   test)      role_prompt=tester;      d_turns=80;  d_timeout=45m ;;
   judge)     role_prompt=judge;       d_turns=5;   d_timeout=5m ;;
-  *)         die "--role must be implement, fix, review, test or judge" ;;
+  suite)     role_prompt="";          d_turns=1;   d_timeout=1m; [ -n "$suite" ] || die "--role suite needs --suite" ;;
+  *)         die "--role must be implement, fix, review, test, judge or suite" ;;
 esac
-[ -n "$task" ] && [ -f "$task" ] || die "--task must name an existing file"
+[ "$role" = suite ] || { [ -n "$task" ] && [ -f "$task" ]; } || die "--task must name an existing file"
 max_turns=${max_turns:-$d_turns}
 [[ "$max_turns" =~ ^[0-9]+$ ]] || die "--max-turns must be a number"
 timeout=${timeout:-$d_timeout}
@@ -217,7 +228,7 @@ timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ "$timeout_s" -gt 0 ] || die "--timeout must be more than zero"
 [ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
 [ -z "$pretest" ] || [ "$role" = test ] || die "--pretest is only for --role test"
-[ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || die "--suite is only for --role implement or fix"
+[ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || [ "$role" = suite ] || die "--suite is only for --role implement, fix or suite"
 if [ -n "$suite_from" ]; then
   [ -n "$suite" ] || die "--suite-from needs --suite"
   suite_from=$(git rev-parse --verify --quiet "$suite_from^{commit}") || die "--suite-from must name a commit"
@@ -264,10 +275,10 @@ case "$role" in
     allowed=("${read_tools[@]}" Skill)
     denied=("${deny_always[@]}" "${no_write[@]}")
     mode=default ;;
-  judge)
+  judge|suite)
     mode=default ;; # no tools at all, so no rules either (see args below)
 esac
-if [ -n "$runs_arg" ] && [ "$role" != judge ]; then
+if [ -n "$runs_arg" ] && [ "$role" != judge ] && [ "$role" != suite ]; then
   # A bare Read or Edit rule allows any path, the main folder included. Without them the permission
   # mode limits the file tools to the worktree and the --add-dir folder (see args below).
   # This keeps a worker from straying; it is not a security boundary, because the Bash rules aren't
@@ -300,7 +311,7 @@ rm -f "$log" "$err" "$result_file" "$summary_file" "$automated_file"
 
 # A watch window follows the log from here; it waits for the log to appear and stops at the result.
 # It is started detached, so it can never hold up or fail the step.
-if $watch || [ "${FACTORY_WATCH:-0}" = 1 ]; then
+if $watch || { [ "${FACTORY_WATCH:-0}" = 1 ] && [ "$role" != suite ]; }; then
   bash "$script_dir/watch-step.sh" --window "$log" >/dev/null < /dev/null || true
 fi
 
@@ -558,6 +569,18 @@ run_suite() {
   automated_exit=$(head -n 1 "$automated_file" | sed 's/^exit code: //')
 }
 
+if [ "$role" = suite ]; then
+  run_suite "$suite" $((SECONDS + suite_timeout_s))
+  ok=false
+  [ "$automated_exit" != 0 ] || ok=true
+  summary=$(printf '{"ok":%s,"ticket":%s,"step":"%s","role":"suite","commit":%s,"elapsed_s":%s,"automated_exit_code":%s,"automated_reused":%s,"automated_file":%s}' \
+    "$ok" "$ticket" "$step" "$(jstr "$head_sha")" $((SECONDS - started)) "$(jnum "$automated_exit")" "$automated_reused" \
+    "$(jstr "$run_dir_rel/$step.automated.txt")")
+  printf '%s\n' "$summary" > "$summary_file"
+  printf '%s\n' "$summary"
+  $ok && exit 0 || exit 1
+fi
+
 [ -n "$pretest" ] && run_suite "$pretest" $((started + timeout_s))
 
 {
@@ -667,8 +690,6 @@ field() {
   m=${m#\"}; m=${m%\"}
   printf '%s' "$m"
 }
-jstr() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=$(printf '%s' "$s" | tr '\r\n\t' '   '); printf '"%s"' "$s"; }
-jnum() { case "$1" in ''|null|*[!0-9.eE+-]*) printf 'null' ;; *) printf '%s' "$1" ;; esac; }
 jopt() { [ -n "$1" ] && jstr "$1" || printf 'null'; }
 
 is_error=$(field is_error)

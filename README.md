@@ -262,6 +262,31 @@ It handles failures as `/factory:run` does, without asking anyone:
   in. If Windows doesn't allow that, closing the window may end the runner; `start`, `state.json` and the
   report then say so.
 
+## Queuing tickets in the background
+
+```sh
+node <plugin>/runner/scheduler.js queue 412 413
+```
+
+This queues the tickets, as one command, for the branch you are on, and returns. A scheduler in the background
+runs them one at a time as above, and merges each one that passes into that branch. `/factory:run` doesn't use
+it yet.
+
+- **Merging**: your work branch is brought into the ticket's branch, in the ticket's worktree, and
+  `test_command` runs there. Then the work branch moves forward to exactly the commit that was tested, also
+  when you have another branch checked out. If it moved meanwhile, the merge starts over. Without a
+  `test_command` the ticket is merged without a suite run, and its report says so. Nothing is pushed.
+- **A failing suite** goes to the ticket's runner, which says whether any failure is new. A new one, or a
+  conflict, blocks the ticket and leaves the work branch as it was.
+- **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
+  Commit or move them, then run `scheduler.js resume`.
+- **The board**, `.factory/runs/status/board.json`, lists every ticket with its command, state (`waiting`,
+  `running`, `merging`, `merged`, `blocked`, `out_of_usage`), step, and what it waits for.
+- A merged ticket's worktree is removed, and its branch `factory/<ticket>` is kept. If the worktree can't be
+  removed yet, that is tried again later.
+- The scheduler ends when nothing can go on. If it was ended early, `queue` or `resume` starts one that
+  continues from the board.
+
 ## Files a run writes
 
 ```
@@ -278,6 +303,10 @@ It handles failures as `/factory:run` does, without asking anyone:
   <ticket>/report.md             background runner: the result
   <ticket>/runner.lock           background runner: its process id and start time, while it runs
   <ticket>/runner.log            background runner: what it did
+  <ticket>/merge-<n>.*           scheduler: the suite after a merge
+  status/board.json              scheduler: every ticket and command
+  requests/                      scheduler: what it was asked and hasn't done yet
+  scheduler.lock, scheduler.log  scheduler: its process id and start time while it runs, and what it did
   report.md                      with shutdown: the final report
   shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why
 ```

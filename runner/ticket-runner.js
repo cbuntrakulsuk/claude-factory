@@ -2,7 +2,8 @@
 // ticket-runner.js: take one ticket from its issue to a short report, in the background.
 //
 // Usage (from the project's main folder):
-//   node ticket-runner.js start <ticket>
+//   node ticket-runner.js start <ticket> [--branch <work branch>]
+//   node ticket-runner.js check-merge <ticket> <step> <work commit>     (for the scheduler, see below)
 //
 // It starts the runner, a process of its own that goes on when the session that started it closes, and
 // prints one JSON line once the runner has the ticket:
@@ -12,8 +13,8 @@
 // 1 refused or not started, 2 bad usage.
 //
 // The runner works on branch factory/<ticket>, in the git worktree .factory/worktrees/<ticket>, made from
-// the branch the main folder is on. It runs implement, then review and test (settings: mode,
-// review_and_test), each with run-step.sh, which also ends a step's processes. What a script can't decide
+// the work branch: --branch, or else the one the main folder is on. It runs implement, then review and test
+// (settings: mode, review_and_test), each with run-step.sh, which also ends a step's processes. What a script can't decide
 // it asks the `runner` engine (see judgments.js). It never asks the user anything:
 //   - What the checks find goes into a fix step, and then into a check of what was fixed (max_fix_rounds).
 //   - A step that fails is run once more. A simple ticket can move to the complex engines, once.
@@ -21,6 +22,12 @@
 //   - Files a step leaves uncommitted are stashed, and named in the report.
 // It ends as done, as blocked, or as out_of_usage when no fallback is left, which can go on later. It only
 // reads from GitHub, and never merges or removes its worktree or branch.
+//
+// check-merge: the scheduler brought the work branch, at <work commit>, into a done ticket's branch and the
+// suite fails there; <step> is that run of it (run-step.sh --role suite). The runner says which failures are
+// new, in state.json's `merge`: { step, commit, status, suite_failures, suite_old_failures, suite_reason,
+// out_of_usage }, with status checking, then clean (nothing new), new_failures or out_of_usage. It starts and
+// answers like `start`; the result is there once runner.lock is gone.
 //
 // Writes, under .factory/runs/<ticket>/, beside each step's own files (see run-step.sh):
 //   state.json         where the ticket is; replaced whole after every step
@@ -36,96 +43,25 @@
 
 'use strict';
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
 const locks = require('./process-lock.js');
 const judgments = require('./judgments.js');
-
-const WINDOWS = process.platform === 'win32';
-const slashes = (p) => p.replace(/\\/g, '/');
-const plugin = path.resolve(__dirname, '..');
-
-function run(command, args, options = {}) {
-  const r = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, ...options });
-  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.error ? r.error.message : r.stderr || '').trim() };
-}
-const git = (folder, ...args) => run('git', ['-C', folder, ...args]);
-function gitOrFail(folder, ...args) {
-  const r = git(folder, ...args);
-  if (!r.ok) throw new Error(`git ${args.slice(0, 2).join(' ')} failed: ${lastLines(r.err, 3)}`);
-  return r.out;
-}
-function lastLines(text, n) { return text.split(/\r?\n/).filter((l) => l.trim()).slice(-n).join(' / '); }
-function readText(file) { try { return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); } catch { return ''; } }
-function readJson(file) { try { return JSON.parse(readText(file)); } catch { return null; } }
-
-function places(main, ticket) {
-  const runs = path.join(main, '.factory', 'runs'), folder = path.join(runs, String(ticket));
-  return { main, ticket, runs, folder, branch: `factory/${ticket}`,
-    worktree: path.join(main, '.factory', 'worktrees', String(ticket)),
-    state: path.join(folder, 'state.json'), report: path.join(folder, 'report.md'),
-    lock: path.join(folder, 'runner.lock'), log: path.join(folder, 'runner.log') };
-}
-
-// A folder git never shows, in a project whose .factory/.gitignore doesn't name it too.
-function ignoredFolder(folder) {
-  fs.mkdirSync(folder, { recursive: true });
-  const ignore = path.join(folder, '.gitignore');
-  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n');
-}
+const { reportText } = require('./report.js');
+const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
+  mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
+  findBash, spawnBash } = require('./common.js');
 
 // ---------------------------------------------------------------------------------------------
 // start: launch the runner and pass on its answer.
 // ---------------------------------------------------------------------------------------------
-// Returns the process id. On Windows, note gets whether it could leave the session's job.
-function startDetached(args, note) {
-  if (!WINDOWS) {
-    const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
-    child.on('error', () => {}); // then it has no id
-    child.unref();
-    if (!child.pid) throw new Error('node could not be started');
-    return child.pid;
-  }
-  const options = ['-CommandLine', [process.execPath, ...args].map((a) => `"${a}"`).join(' '), '-Note', note];
-  if (process.env.PSModulePath) options.push('-ModulePath', process.env.PSModulePath);
-  if (process.env.PSExecutionPolicyPreference) options.push('-Policy', process.env.PSExecutionPolicyPreference);
-  const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', path.join(__dirname, 'start-detached.ps1'), ...options], { timeout: 60000 });
-  const started = /^started (\d+)$/m.exec(r.out);
-  if (!started) throw new Error(lastLines(r.out || r.err, 3) || 'PowerShell did not answer');
-  return Number(started[1]);
-}
-
-function start(ticket) {
-  const notStarted = (problem) => ({ ok: false, refused: 'setup', problem, how_to_clear: [] });
-  const root = run('git', ['rev-parse', '--show-toplevel']);
-  if (!root.ok) return notStarted('not inside a git repository');
-  const main = path.resolve(root.out);
-  if (/\/\.factory\/worktrees\/[^/]+$/.test(slashes(main))) {
-    return notStarted("this is a ticket's worktree; start tickets from the main folder");
-  }
-  for (const name of ['config.json', 'project.md']) {
-    if (!fs.existsSync(path.join(main, '.factory', name))) return notStarted(`.factory/${name} is missing; run /factory:setup first`);
-  }
+function start(ticket, ...job) {
+  const { main, problem } = mainFolder('start tickets');
+  if (problem) return { ok: false, refused: 'setup', problem, how_to_clear: [] };
   const at = places(main, ticket);
   process.chdir(main);
   ignoredFolder(at.runs);
   fs.mkdirSync(at.folder, { recursive: true });
-  const answerFile = path.join(at.folder, `start-${process.pid}-${Date.now()}.json`);
-  let pid;
-  try { pid = startDetached([path.resolve(__filename), '_run', String(ticket), answerFile], `${answerFile}.job`); } catch (e) {
-    locks.remove(`${answerFile}.job`);
-    return notStarted(`the runner could not be started: ${e.message}`);
-  }
-  const running = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
-  for (const deadline = Date.now() + 90000; Date.now() < deadline; locks.sleep(100)) {
-    const ended = !running();
-    const answer = readJson(answerFile);
-    if (answer) { locks.remove(answerFile); return answer; }
-    if (ended) return notStarted(`the runner (process ${pid}) ended before it answered; see ${slashes(at.log)}`);
-  }
-  return notStarted(`the runner (process ${pid}) has not answered yet; see ${slashes(at.log)} before starting it again`);
+  return launch(__filename, ['_run', String(ticket), ...job], { folder: at.folder, what: 'runner', log: at.log });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -157,10 +93,7 @@ function lockRefusal(at, { holder, by }) {
 }
 
 function leftoverRefusal(at) {
-  const trees = gitOrFail(at.main, 'worktree', 'list', '--porcelain').split(/\n\n+/).map((block) => ({
-    path: (/^worktree (.*)$/m.exec(block) || [])[1], branch: (/^branch refs\/heads\/(.*)$/m.exec(block) || [])[1] }));
-  const real = (p) => { try { p = fs.realpathSync.native(p); } catch { /* gone */ } return WINDOWS ? slashes(p).toLowerCase() : p; };
-  const tree = trees.find((t) => t.path && (t.branch === at.branch || real(t.path) === real(at.worktree)));
+  const tree = worktrees(at.main).find((t) => t.path && (t.branch === at.branch || samePath(t.path, at.worktree)));
   const hasBranch = git(at.main, 'show-ref', '--verify', '--quiet', `refs/heads/${at.branch}`).ok;
   const hasFolder = fs.existsSync(at.worktree);
   if (!tree && !hasBranch && !hasFolder) return null;
@@ -175,7 +108,7 @@ function leftoverRefusal(at) {
     if (files) steps.push(`Look at the uncommitted files, and copy out or commit what you want to keep: git -C "${tree.path}" status`);
     steps.push(`Remove the worktree (git refuses while it has uncommitted files): git worktree remove "${tree.path}"`);
   }
-  if (hasFolder && !(tree && real(tree.path) === real(at.worktree))) {
+  if (hasFolder && !(tree && samePath(tree.path, at.worktree))) {
     problems.push(`the folder ${slashes(at.worktree)} already exists, and git doesn't know it as a worktree`);
     steps.push(`Look inside ${slashes(at.worktree)}, then move it somewhere else, or delete it if nothing there matters`);
   }
@@ -201,25 +134,6 @@ function leftoverRefusal(at) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Settings: the plugin's, then the user's, then the project's. Objects merge key by key.
-// ---------------------------------------------------------------------------------------------
-function loadSettings(main) {
-  const user = process.env.FACTORY_USER_DIR || path.join(os.homedir(), '.claude', 'factory');
-  const settings = {};
-  for (const file of [path.join(plugin, 'defaults.json'), path.join(user, 'config.json'), path.join(main, '.factory', 'config.json')]) {
-    if (!fs.existsSync(file)) continue;
-    let layer;
-    try { layer = JSON.parse(readText(file)); } catch (e) { throw new Error(`${slashes(file)} is not valid JSON: ${e.message}`); }
-    for (const [key, value] of Object.entries(layer)) {
-      const both = [settings[key], value].every((v) => v && typeof v === 'object' && !Array.isArray(v));
-      settings[key] = both ? { ...settings[key], ...value } : value;
-    }
-  }
-  if (!['full', 'light', 'auto'].includes(settings.mode)) throw new Error(`the setting mode must be full, light or auto, not ${settings.mode}`);
-  return settings;
-}
-
-// ---------------------------------------------------------------------------------------------
 // Reading a worker's final message: "NAME: text" headings (see roles/), each with the lines below it.
 // ---------------------------------------------------------------------------------------------
 const HEADINGS = ['SUMMARY', 'WHAT TO TEST', 'NOTES', 'COMMIT', 'VERDICT', 'PROBLEMS', 'CRITERIA', 'SUGGESTIONS',
@@ -239,9 +153,6 @@ const item = (line) => line.replace(/^(-|\d+[.)])\s+/, '');
 // ---------------------------------------------------------------------------------------------
 // The runner.
 // ---------------------------------------------------------------------------------------------
-class Blocked extends Error {
-  constructor(reason, problems = []) { super(reason); this.problems = problems; }
-}
 // A step that gave no usable result, twice. It blocks the ticket unless something else can be tried.
 class StepFailed extends Blocked {
   constructor(reason, unfinished) { super(reason); this.unfinished = unfinished; }
@@ -256,14 +167,19 @@ class OutOfUsage extends Error {
   }
 }
 
-// Whatever a tool printed may end up in a reason, so values of the environment's keys are taken out.
-const secrets = Object.entries(process.env)
-  .filter(([name, value]) => /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(name) && value.length >= 8).map(([, value]) => value);
-const withoutSecrets = (text) => secrets.reduce((t, s) => t.split(s).join('***'), text);
-
-async function work(at, answer, warning) {
-  const log = (line) => fs.appendFileSync(at.log, withoutSecrets(`${new Date().toISOString()} ${line}\n`));
+function logTo(file) {
+  const log = (line) => fs.appendFileSync(file, withoutSecrets(`${new Date().toISOString()} ${line}\n`));
   process.on('uncaughtException', (e) => { log(`crashed: ${e.stack}`); process.exit(1); });
+  return log;
+}
+// save: change the state and replace its file.
+const saver = (at, state) => (changes) => {
+  Object.assign(state, changes, { updated: new Date().toISOString() });
+  locks.writeWhole(at.state, withoutSecrets(JSON.stringify(state, null, 2)) + '\n');
+};
+
+async function work(at, branch, answer, warning) {
+  const log = logTo(at.log);
   const refuse = (refusal) => {
     log(`refused: ${refusal.problem}`);
     answer({ ok: false, ticket: at.ticket, ...refusal });
@@ -278,9 +194,10 @@ async function work(at, answer, warning) {
       const leftover = leftoverRefusal(at);
       if (leftover) return refuse(leftover);
       settings = loadSettings(at.main);
-      workBranch = git(at.main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+      workBranch = branch || git(at.main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
       if (!workBranch) throw new Error('the main folder is not on a branch; switch to the work branch first');
-      base = gitOrFail(at.main, 'rev-parse', '--verify', 'HEAD');
+      base = git(at.main, 'rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}^{commit}`).out;
+      if (!base) throw new Error(`there is no branch ${workBranch} with a commit`);
     } catch (e) { return refuse({ refused: 'setup', problem: e.message, how_to_clear: [] }); }
 
     const state = { version: 1, ticket: at.ticket, title: '', status: 'running', step: 'prepare', warning,
@@ -288,11 +205,8 @@ async function work(at, answer, warning) {
       mode: settings.mode, level: null, level_reason: null, escalated: false, tested: null, test_reason: null,
       suite: null, suite_failures: [], suite_old_failures: [], suite_reason: null, steps: [], summary: [], what_to_test: [], needs_human: [],
       implement_session: null, fix_rounds: 0, fix_base: null, fix_problems: null, to_test: [], passed: [], review_problems: [], test_failures: [],
-      tried: [], engines_out: [], out_of_usage: null, notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
-    const save = (changes) => {
-      Object.assign(state, changes, { updated: new Date().toISOString() });
-      locks.writeWhole(at.state, withoutSecrets(JSON.stringify(state, null, 2)) + '\n');
-    };
+      tried: [], engines_out: [], out_of_usage: null, merge: null, notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
+    const save = saver(at, state);
     locks.remove(at.report);
     save({});
     log(`started as process ${process.pid}, from ${workBranch} at ${base}`);
@@ -326,13 +240,61 @@ async function work(at, answer, warning) {
   } finally { lock.release(); }
 }
 
-// Windows may refuse to start a process outside the job its caller is in (see start-detached.ps1).
-function outliveWarning(note) {
-  if (!WINDOWS) return null;
-  const where = readText(note).trim();
-  locks.remove(note);
-  return where === 'outside' ? null
-    : 'Windows did not let this runner start outside the job its session runs in. Closing that session or its window may end the runner.';
+// Which failures of the suite a merge brought.
+async function checkMerge(at, stepName, workCommit, answer) {
+  const log = logTo(at.log);
+  const refuse = (refusal) => answer({ ok: false, ticket: at.ticket, ...refusal });
+  const got = locks.acquire(at.lock);
+  if (!got.lock) return refuse(lockRefusal(at, got));
+  try {
+    const no = (problem) => refuse({ refused: 'setup', problem, how_to_clear: [] });
+    const state = readJson(at.state), summary = readJson(path.join(at.folder, `${stepName}.summary.json`));
+    if (!state || state.status !== 'done') return no(`ticket #${at.ticket} is not done`);
+    if (!summary || !summary.automated_file) return no(`there is no suite output of ${stepName}`);
+    const save = saver(at, state), { commit } = summary;
+    const end = (status, found = {}) => {
+      save({ step: null, merge: { step: stepName, commit, status, suite_failures: [], suite_old_failures: [], suite_reason: null,
+        out_of_usage: null, ...found } });
+      log(`${stepName} at ${commit}: ${status}${found.suite_reason ? ` (${found.suite_reason})` : ''}`);
+    };
+    let settings;
+    try { settings = loadSettings(at.main); findBash(); } catch (e) { return no(e.message); }
+    end('checking');
+    state.engines_out = state.engines_out.filter((o) => o.next); // one without a fallback may have usage again
+    save({ step: 'failures' });
+    answer({ ok: true, ticket: at.ticket, pid: process.pid, state: slashes(at.state) });
+    // Nothing was merged in, so this is the run that was judged already.
+    if (commit === state.commit && state.suite === 'pass') {
+      return end('clean', { suite_old_failures: state.suite_old_failures, suite_reason: state.suite_reason });
+    }
+    const kept = (sha) => readText(path.join(at.runs, 'suite', `${sha}.txt`)) || null;
+    try {
+      const { suite, ...found } = await judgments.failures(stepsOf({ at, settings, state, save, lock: got.lock, log }).judge,
+        { output: readText(summary.automated_file), outputFile: summary.automated_file, baseline: kept(workCommit) || kept(state.base) });
+      end(suite === 'pass' ? 'clean' : 'new_failures', found);
+    } catch (e) {
+      if (!e.outOfUsage) throw e;
+      end('out_of_usage', { out_of_usage: e.outOfUsage, suite_reason: e.message });
+    }
+  } finally { got.lock.release(); }
+}
+
+// How a runner runs its steps, notes what it tried, and asks for a judgment (see judgments.js).
+function stepsOf({ at, settings, state, save, lock, log }) {
+  const tried = (text) => { save({ tried: [...state.tried, text] }); log(text); };
+  // more: resume, fresh, from, unfinished and tries, as in takeStep
+  const step = (name, role, roleSetting, task, extra = [], more = {}) =>
+    takeStep({ at, settings, state, save, lock, log, tried, name, role, roleSetting, task, extra, ...more });
+  const judge = {
+    ask: async (question, asked, schema) => {
+      const name = `${question}-${state.steps.filter((s) => s.step.startsWith(`${question}-`)).length + 1}`;
+      const schemaFile = path.join(at.folder, `${name}.schema.json`);
+      fs.writeFileSync(schemaFile, JSON.stringify(schema));
+      return (await step(name, 'judge', 'runner', asked, ['--schema', slashes(schemaFile)], { tries: 1 })).answer; // it is asked again itself
+    },
+    note: (text) => { state.problems.push(text); log(text); },
+  };
+  return { tried, step, judge };
 }
 
 function gh(at, ...args) {
@@ -368,19 +330,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
   log(`worktree ${state.worktree}`);
 
   const suite = settings.test_command;
-  const tried = (text) => { save({ tried: [...state.tried, text] }); log(text); };
-  // more: resume, fresh, from, unfinished and tries, as in takeStep
-  const step = (name, role, roleSetting, task, extra = [], more = {}) =>
-    takeStep({ at, settings, state, save, lock, log, tried, name, role, roleSetting, task, extra, ...more });
-  const judge = {
-    ask: async (question, asked, schema) => {
-      const name = `${question}-${state.steps.filter((s) => s.step.startsWith(`${question}-`)).length + 1}`;
-      const schemaFile = path.join(at.folder, `${name}.schema.json`);
-      fs.writeFileSync(schemaFile, JSON.stringify(schema));
-      return (await step(name, 'judge', 'runner', asked, ['--schema', slashes(schemaFile)], { tries: 1 })).answer; // it is asked again itself
-    },
-    note: (text) => { state.problems.push(text); log(text); },
-  };
+  const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
   // The suite's result at the ticket's starting commit, when one was kept, tells which failures are new.
   // It is copied to the ticket's folder, as a worker may not read outside that and its worktree.
   const baseline = readText(path.join(at.runs, 'suite', `${state.base}.txt`)) || null;
@@ -607,52 +557,9 @@ function startOver(at, state, save, log) {
   log(`the failed tries' commits are undone by ${undo}`);
 }
 
-function leftovers(at) {
-  // Without its .git, git would take the folder for a part of the main one, where the user's files are.
-  if (!fs.existsSync(path.join(at.worktree, '.git'))) throw new Blocked(`${slashes(at.worktree)} is not a git worktree`);
-  return gitOrFail(at.worktree, 'status', '--porcelain', '--untracked-files=all').split('\n')
-    .filter(Boolean).map((l) => l.trim().replace(/^\S{1,2}\s+/, '').replace(/^"(.*)"$/, '$1'));
-}
-
-// Puts uncommitted files away under a name the report gives, so they never get into a later commit.
-function stashLeftovers(at, state, who, log) {
-  const files = leftovers(at);
-  if (!files.length) return;
-  const name = `factory #${at.ticket} ${who} leftovers`;
-  let stash, left;
-  for (let tries = 0; tries < 5; tries++) { // the stash is shared, so another ticket's runner may be using it
-    if (tries) locks.sleep(300);
-    stash = git(at.worktree, 'stash', 'push', '--include-untracked', '-m', name);
-    left = leftovers(at);
-    if (!left.length) break;
-  }
-  const put = files.filter((f) => !left.includes(f));
-  if (put.length) state.problems.push(`Uncommitted files were stashed as "${name}": ${put.join(', ')}`);
-  if (left.length) state.problems.push(`Uncommitted files are left in the worktree, as git could not stash them: ${left.join(', ')}`);
-  log(`leftovers of ${who}: ${files.join(', ')}${left.length ? `; not stashed: ${lastLines(stash.err, 2)}` : ''}`);
-}
-
 // ---------------------------------------------------------------------------------------------
 // One step, with run-step.sh.
 // ---------------------------------------------------------------------------------------------
-let bash = 'bash';
-function findBash() {
-  if (!WINDOWS) return;
-  // Git's own bash, not the one in System32 (WSL). Not Git/bin/bash.exe either: that is a small program
-  // that starts this one, so its process id isn't the step's. It does set PATH, which is done here.
-  const exec = gitOrFail('.', '--exec-path').split('/'); // <Git>/<ucrt64, mingw64 or usr>/libexec/git-core
-  const root = exec.slice(0, -3).join('/'), tools = [`${exec.slice(0, -2).join('/')}/bin`, `${root}/usr/bin`];
-  bash = `${root}/usr/bin/bash.exe`;
-  if (!fs.existsSync(bash)) throw new Blocked(`Git Bash not found at ${bash}`);
-  process.env.PATH = [...new Set(tools)].map((t) => path.win32.normalize(t)).concat(process.env.PATH || []).join(';');
-}
-function spawnBash(args, options) {
-  if (!WINDOWS) return spawn(bash, args, options);
-  // Git Bash splits its command line by rules of its own, and expands * and ' in what Node leaves bare.
-  const quote = (a) => `"${a.replace(/[\\"]/g, '\\$&')}"`;
-  return spawn(bash, args.map(quote), { ...options, argv0: quote(bash), windowsVerbatimArguments: true, windowsHide: true });
-}
-
 // takeStep: run a step until it has a usable result. One that fails is run once more, and then it is
 // StepFailed. A rate limit is waited out, and an engine out of usage gives way to its fallback; neither
 // counts as a failure.
@@ -753,65 +660,23 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
 }
 
 // ---------------------------------------------------------------------------------------------
-// The report: under one screen, so long lists and lines are cut, with where to read the rest.
-// ---------------------------------------------------------------------------------------------
-function reportText(at, state) {
-  const cut = (text, length = 220) => { const t = text.replace(/\s+/g, ' ').trim(); return t.length > length ? `${t.slice(0, length - 1)}…` : t; };
-  const list = (lines, most) => [...lines.slice(0, most).map((l) => `- ${cut(l)}`),
-    ...(lines.length > most ? [`- … and ${lines.length - most} more, in ${slashes(at.state)}`] : [])];
-  const isDone = state.status === 'done', isOut = state.status === 'out_of_usage';
-  const switched = state.engines_out.filter((o) => o.next).map((o) => `${o.engine} ran out of usage in ${o.step}; ${o.next} took over.`);
-  const checks = state.tested ? state.needs_human : state.what_to_test;
-  const problems = [...state.problems];
-  if (isDone && !/^(pass|not run \(no test command\))$/.test(state.suite)) problems.push(`The test suite: ${state.suite}`);
-  if (state.suite === 'pass' && state.suite_old_failures.length) {
-    problems.push(`The test suite still fails, as before this ticket: ${state.suite_old_failures.join('; ')}`);
-  }
-  problems.push(...state.notes.map((n) => `From the implementer: ${n}`));
-  return [
-    cut(`# #${state.ticket} ${state.title}: ${isOut ? 'out of usage' : state.status}`, 120), '',
-    ...(isDone ? [] : [`${isOut ? 'Out of usage' : 'Blocked'}: ${cut(state.reason, 600)}`, '']),
-    ...(isOut ? ["The ticket isn't blocked. What it has so far is kept, and it can go on once there is usage again.", ''] : []),
-    ...(state.warning ? [`Warning: ${state.warning}`, ''] : []),
-    `Commit: ${state.commit || 'none'} on ${state.branch}, from ${state.work_branch}. Not merged or pushed.`, '',
-    ...(switched.length ? [cut(switched.join(' ')), ''] : []),
-    '## What now works', '',
-    ...(isDone ? [cut(state.summary.join(' '), 600) || 'The implementer gave no summary.']
-      : [`Nothing to rely on yet: the ticket is ${isOut ? 'not finished' : 'blocked'}.`]), '',
-    '## Checks for you', '',
-    ...(isDone && !state.tested ? ['Reviewed, but nobody has tried it out yet.'] : []),
-    ...(!isDone ? ['None until it is finished.'] : checks.length ? list(checks, 7) : ['None.']), '',
-    '## Problems left', '',
-    ...(problems.length ? list(problems, 8) : ['None.']), '',
-    ...(!isDone && state.tried.length ? ['## What was tried', '', ...list(state.tried, 6), ''] : []),
-    `Worktree: ${state.worktree}`,
-    `Details: ${slashes(at.folder)}/`, ''].join('\n');
-}
-
-// ---------------------------------------------------------------------------------------------
-const [command, number, answerFile] = process.argv.slice(2);
+// The launched process gets the same command as its caller, then the answer file.
+const [command, number, ...rest] = process.argv.slice(2);
 const ticket = /^[1-9]\d*$/.test(number || '') ? Number(number) : 0;
-if (command === 'start' && ticket && process.argv.length === 4) {
-  const answer = start(ticket);
-  process.stdout.write(JSON.stringify(answer) + '\n');
-  if (answer.warning) process.stderr.write(`Warning: ${answer.warning}\n`);
-  if (!answer.ok) {
-    process.stderr.write([`Not started: ${answer.problem}`, ...(answer.how_to_clear.length ? ['To clear it:'] : []),
-      ...answer.how_to_clear.map((s, i) => `  ${i + 1}. ${s}`), ''].join('\n'));
-  }
-  process.exitCode = answer.ok ? 0 : 1;
-} else if (command === '_run' && ticket && answerFile) {
+const isCheck = (job) => job.length === 3 && /^merge-\d+$/.test(job[1]) && /^[0-9a-f]{40,64}$/.test(job[2]);
+if (command === 'start' && ticket && (!rest.length || (rest.length === 2 && rest[0] === '--branch' && rest[1]))) {
+  printAnswer(start(ticket, 'start', ...rest.slice(1)), 'Not started');
+} else if (command === 'check-merge' && ticket && isCheck([command, ...rest])) {
+  printAnswer(start(ticket, command, ...rest), 'Not checked');
+} else if (command === '_run' && ticket && rest.length > 1) {
+  const answerFile = rest.pop(), [job, ...given] = rest;
   delete process.env.FACTORY_WATCH;
   const at = places(process.cwd(), ticket);
-  let answered = false;
-  const answer = (a) => { answered = true; locks.writeWhole(answerFile, withoutSecrets(JSON.stringify(a)) + '\n'); };
-  work(at, answer, outliveWarning(`${answerFile}.job`)).catch((e) => {
+  const answer = answerer(answerFile);
+  const warning = outliveWarning(`${answerFile}.job`, 'runner');
+  (job === 'check-merge' ? checkMerge(at, ...given, answer) : work(at, given[0], answer, warning)).catch((e) => {
     fs.appendFileSync(at.log, withoutSecrets(`${new Date().toISOString()} ${e.stack}\n`));
-    if (!answered) answer({ ok: false, ticket, refused: 'setup', problem: e.message, how_to_clear: [] });
+    if (!answer.done) answer({ ok: false, ticket, refused: 'setup', problem: e.message, how_to_clear: [] });
     process.exitCode = 1;
   });
-} else {
-  const lines = fs.readFileSync(__filename, 'utf8').split('\n').slice(1);
-  process.stderr.write(lines.slice(0, lines.findIndex((l) => !l.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n');
-  process.exitCode = 2;
-}
+} else printUsage(__filename);

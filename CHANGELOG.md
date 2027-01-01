@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `runner/scheduler.js queue <ticket>...`: run tickets one after another in the background and merge each one
+  that passes into the work branch, at exactly the commit the suite passed on. `status/board.json` lists
+  every ticket. A conflict or a new failure blocks the ticket, and uncommitted files in the way are named,
+  never touched. `scheduler.js resume` goes on with what is left. `/factory:run` doesn't use it yet.
+- `ticket-runner.js start <ticket> --branch <branch>`: start from a branch that isn't checked out.
+- `run-step.sh --role suite`: only run the test suite, with no worker.
 - `runner/ticket-runner.js start <ticket>`: take one ticket through implement, review and test in the
   background, in its own git worktree, ending in a short report. It goes on after the session that
   started it closes. `/factory:run` doesn't use it yet.

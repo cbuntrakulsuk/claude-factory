@@ -1,4 +1,5 @@
-// process-lock.js: a lock file that belongs to a running process. Used by ticket-runner.js.
+// process-lock.js: a lock file that belongs to a running process. Used by ticket-runner.js and
+// scheduler.js.
 //
 // The file holds the owner's process id and start time, plus the steps it has running. An id alone isn't
 // enough: after a crash or a restart another program can have it. A lock whose owner and steps are all
@@ -83,6 +84,9 @@ function heldBy(lock) {
   return lock.steps.find(isLive) || null;
 }
 
+// holder <file>: what keeps that lock now, as in heldBy, or null.
+function holder(file) { const lock = read(file); return lock && heldBy(lock); }
+
 // acquire <file> for this process: { lock } or { holder, by }, with by as in heldBy.
 function acquire(file, started = startOf(process.pid)) {
   if (!started) throw new Error("this process's own start time can't be read, so it can't hold a lock");
@@ -125,4 +129,4 @@ function acquire(file, started = startOf(process.pid)) {
   } };
 }
 
-module.exports = { acquire, writeWhole, remove, startOf, sleep };
+module.exports = { acquire, holder, patiently, writeWhole, remove, startOf, sleep };
