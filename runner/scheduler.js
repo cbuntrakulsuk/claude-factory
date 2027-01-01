@@ -66,25 +66,24 @@ function files(main) {
 function blockedBy(body) {
   if (!body) return [];
   const found = [];
-  let section = false, blankSeen = false;
+  let section = false;
   const extract = (text) => {
     for (const m of String(text).matchAll(/(?:#|\/issues\/)(\d+)\b/g)) found.push(Number(m[1]));
   };
   const heading = /^\s*(?:#{1,6}\s|---+\s*$|(?:\*\*|__)[A-Za-z][^:\n]*(?::)?(?:\*\*|__)\s*:?\s*$)/;
   const listItem = /^\s*(?:[-*+]|\d+[.)])\s/;
+  const refLine = /^\s*(?:#\d+|\/issues\/\d+)[\s,;]*$/;
   for (const raw of String(body).split(/\r?\n/)) {
     const line = raw.trimEnd();
     if (section) {
-      if (!line.trim()) { blankSeen = true; continue; }
       if (heading.test(line)) section = false;
-      else if (blankSeen && !listItem.test(line) && !/^\s*(?:#\d+|\/issues\/\d+)[\s,;]*$/.test(line)) section = false;
-      else { extract(line); blankSeen = false; continue; }
-      blankSeen = false;
+      else if (listItem.test(line) || refLine.test(line)) { extract(line); continue; }
+      else continue; // prose between the label and its list, or after it
     }
     const match = /^\s*(?:[-*+]\s+)?(?:#{1,6}\s+)?(?:\*\*|__)?\s*blocked\s+by\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*(.*)$/i.exec(line);
     if (!match) continue;
     extract(match[1]);
-    if (!match[1].trim()) { section = true; blankSeen = false; }
+    section = true;
   }
   return [...new Set(found)];
 }
@@ -167,7 +166,8 @@ class Scheduler {
     this.tasks = new Map(); // ticket -> promise of its trip from start to merge or end
     this.mergeTail = Promise.resolve(); // merges, including Docs, one at a time
     this.issueBlockers = new Map(); // ticket -> the numbers its issue says block it
-    this.blockerStates = new Map(); // a blocker not on the board -> { state: OPEN|CLOSED|UNKNOWN, at }
+    this.issueErrors = new Map(); // ticket -> { at, why } when its issue could not be read
+    this.blockerStates = new Map(); // a blocker not on the board -> { state: OPEN|CLOSED|UNKNOWN, at, why }
     this.requestVersion = 0;
     this.justFinished = false;
     this.maxParallelTickets = this.readMaxParallel();
@@ -189,7 +189,10 @@ class Scheduler {
 
   // What a waiting ticket waits for, or null when it can start now: { tickets, files, why }.
   waitInfo(entry) {
-    if (!this.issueBlockers.has(entry.ticket)) return { tickets: [], files: [], why: 'checking what blocks it' };
+    if (!this.issueBlockers.has(entry.ticket)) {
+      const error = this.issueErrors.get(entry.ticket);
+      return { tickets: [], files: [], why: error ? `could not read what blocks it: ${error.why}` : 'checking what blocks it' };
+    }
     const targets = new Map(); // ticket -> { blocker, files }
     const add = (n, blocker, files = []) => {
       if (!Number.isSafeInteger(n) || n <= 0 || n === entry.ticket) return;
@@ -324,7 +327,14 @@ class Scheduler {
     // A ticket already waiting can be told to wait for another as well.
     for (const n of new Set(waits.map((w) => w.ticket))) {
       const waiting = board.tickets.find((t) => t.ticket === n && t.state === 'waiting' && !fresh.includes(n));
-      if (waiting) waiting.waits_on = waitsOf(n);
+      if (!waiting) continue;
+      const merged = [...(waiting.waits_on || [])];
+      for (const w of waitsOf(n)) {
+        const at = merged.findIndex((x) => x.ticket === w.ticket);
+        if (at < 0) merged.push(w);
+        else merged[at] = { ticket: w.ticket, files: [...new Set([...merged[at].files, ...w.files])] };
+      }
+      waiting.waits_on = merged;
     }
     board.tickets = board.tickets.filter((t) => !fresh.includes(t.ticket));
     for (const ticket of fresh) {
@@ -430,12 +440,23 @@ class Scheduler {
   // Reads which tickets block each waiting ticket, and the state of blockers that aren't queued.
   async refreshBlockers() {
     const waiting = () => this.board.tickets.filter((t) => t.state === 'waiting');
-    const missing = waiting().filter((t) => !this.issueBlockers.has(t.ticket));
+    const missing = waiting().filter((t) => {
+      if (this.issueBlockers.has(t.ticket)) return false;
+      const error = this.issueErrors.get(t.ticket);
+      return !error || Date.now() - error.at >= 3000;
+    });
     if (missing.length) {
       await Promise.all(missing.map(async (entry) => {
-        const blockers = await this.loadBlockers(entry.ticket);
-        this.issueBlockers.set(entry.ticket, blockers);
-        entry.blocked_by = blockers;
+        const result = await this.loadBlockers(entry.ticket);
+        if (result.ok) {
+          this.issueBlockers.set(entry.ticket, result.blockers);
+          entry.blocked_by = result.blockers;
+          this.issueErrors.delete(entry.ticket);
+        } else {
+          const previous = this.issueErrors.get(entry.ticket);
+          if (!previous || previous.why !== result.why) this.log(`#${entry.ticket}: its issue could not be read for what blocks it: ${result.why}`);
+          this.issueErrors.set(entry.ticket, { at: Date.now(), why: result.why });
+        }
       }));
       this.save();
     }
@@ -450,36 +471,39 @@ class Scheduler {
       const known = this.blockerStates.get(n);
       if (known && (known.state === 'CLOSED' || Date.now() - known.at < 3000)) continue;
       checks.push((async () => {
-        const state = await this.loadBlockerState(n);
-        this.blockerStates.set(n, { state, at: Date.now() });
+        const result = await this.loadBlockerState(n);
+        const previous = this.blockerStates.get(n);
+        if (result.state === 'UNKNOWN' && (!previous || previous.why !== result.why)) {
+          this.log(`#${n}, which blocks another ticket, could not be read: ${result.why}`);
+        }
+        this.blockerStates.set(n, { state: result.state, at: Date.now(), why: result.why });
       })());
     }
     if (checks.length) { await Promise.all(checks); this.save(); }
   }
 
   async loadBlockers(ticket) {
-    let fromBody = [], native = [];
+    let data;
     try {
-      const data = JSON.parse(await ghAsync(this.main, 'issue', 'view', String(ticket), '--json', 'number,body,state'));
-      fromBody = blockedBy(data.body);
+      data = JSON.parse(await ghAsync(this.main, 'issue', 'view', String(ticket), '--json', 'number,body,state'));
     } catch (e) {
-      this.log(`#${ticket}: its issue could not be read for what blocks it: ${e.message}`);
+      return { ok: false, why: e.message };
     }
+    let native = [];
     try {
       const out = await ghAsync(this.main, 'api', `repos/{owner}/{repo}/issues/${ticket}/dependencies/blocked_by`, '--jq', '.[].number');
       native = out.split(/\s+/).filter(Boolean).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
     } catch { /* this gh or repository has no blocking links */ }
-    return [...new Set([...fromBody, ...native])].filter((n) => n !== ticket);
+    const blockers = [...new Set([...blockedBy(data.body), ...native])].filter((n) => n !== ticket);
+    return { ok: true, blockers };
   }
 
   async loadBlockerState(n) {
     try {
       const data = JSON.parse(await ghAsync(this.main, 'issue', 'view', String(n), '--json', 'number,state'));
-      return String(data.state || '').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN';
+      return { state: String(data.state || '').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN' };
     } catch (e) {
-      if (/could not resolve|not found|404/i.test(e.message)) return 'CLOSED';
-      this.log(`#${n}, which blocks another ticket, could not be read: ${e.message}`);
-      return 'UNKNOWN';
+      return { state: 'UNKNOWN', why: e.message };
     }
   }
 

@@ -570,7 +570,7 @@ S
   rm -f "$tmp/answers/121-go" "$tmp/answers/121-gate"
   touch "$tmp/answers/121-gate"
   issue 121
-  issue_with 122 $'## Blocked by\n\n- #121\n\nDo the thing.'
+  issue_with 122 $'## Blocked by\n\nWaiting on the API redesign.\n\n- #121\n\nDo the thing with #999.'
   cat > "$tmp/answers/121-implementer.sh" <<'S'
 echo from121 > from-121.txt; git add from-121.txt; git commit -qm "Work (#$ticket)"
 echo work121 > "$FAKE_MAIN/work-121.txt"; git -C "$FAKE_MAIN" add work-121.txt; git -C "$FAKE_MAIN" commit -qm "Work on work (#121)"
@@ -586,6 +586,7 @@ S
   ask queue 122 121
   blocker_merging() { [ "$(ticket 121 't.state')" = merging ] && [ "$(ticket 122 't.state+" "+t.step')" = "waiting null" ]; }
   expect "the blocker runs first even when queued second" wait_until blocker_merging
+  expect "...read from its Blocked by list, not its prose" is "$(ticket 122 't.blocked_by.join()')" 121
   expect "the blocked ticket has not started" [ ! -e "$main/.factory/worktrees/122" ]
   expect "...it waits for the merge" is "$(ticket 122 't.waits_for.tickets.join()')" 121
   expect "...and says so" has "$(ticket 122 't.waits_for.why')" 'not merged'
@@ -599,7 +600,7 @@ S
 
   echo "A queued ticket can be told to wait for another for changing the same part of a file"
   parallel_settings ""
-  issue 131 132
+  issue 131 132 133
   printf '%s\n' "$hold" | before_work 131
   { echo 'if [ -f work-131.txt ]; then touch "$FAKE_OUT/132-saw-131"; fi'; printf '%s\n' "$hold"; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/132-implementer.sh"
   ask queue --wait 132:131:src/app.js 131 132
@@ -608,11 +609,19 @@ S
   expect "the second waits for the first" is "$(ticket 132 't.state+" "+t.waits_for.tickets.join()')" "waiting 131"
   expect "...and the board gives the reason" has "$(ticket 132 't.waits_for.why')" 'both change the same part of src/app.js'
   expect "...it has not started" [ ! -e "$main/.factory/worktrees/132" ]
+  ask queue --wait 132:133:src/other.js 133
+  expect "another wait is added to the same ticket" has "$out" '"ok":true'
+  both_waits() { [ "$(ticket 132 't.waits_on.map(w=>w.ticket).join()')" = '131,133' ]; }
+  expect "...both waits are kept" wait_until both_waits
+  expect "...and the board waits for both" is "$(ticket 132 't.waits_for.tickets.join()')" '131,133'
+  merged_133() { [ "$(ticket 133 't.state')" = merged ]; }
+  expect "the newly named ticket merges" wait_until merged_133
+  expect "...but the first still holds it back" is "$(ticket 132 't.state+" "+t.waits_for.tickets.join()')" "waiting 131"
   touch "$tmp/answers/131.go"
   started_after() { [ "$(ticket 131 't.state')" = merged ] && [ "$(ticket 132 't.state+" "+t.step')" = "running implement" ]; }
-  expect "once merged, it starts from the branch with it" wait_until started_after
+  expect "once both are merged, it starts from the branch with them" wait_until started_after
   touch "$tmp/answers/132.go"
-  expect "both are merged" wait_until idle
+  expect "both remaining tickets merge" wait_until idle
   expect "...and it saw what the first changed" is "$(ticket 132 't.state') $([ -f "$tmp/out/132-saw-131" ] && echo saw || echo no)" 'merged saw'
 
   echo "A blocked blocker keeps a ticket waiting, and a blocker that is open and not queued is named"
@@ -640,6 +649,18 @@ S
   expect "once its blocker is queued and merged, it starts" wait_until idle
   expect "...both are merged" is "$(ticket 151 't.state') $(ticket 152 't.state')" 'merged merged'
   expect "...and it saw its blocker's changes" [ -f "$tmp/out/151-saw-152" ]
+
+  echo "A ticket whose issue can't be read waits instead of starting unchecked"
+  parallel_settings ""
+  rm -f "$tmp/gh/153.json"
+  ask queue 153
+  expect "it waits while its blockers are unknown" wait_until idle
+  expect "...saying it could not be read" has "$(ticket 153 't.state+" "+t.waits_for.why')" 'waiting could not read what blocks it'
+  expect "...and did not start" [ ! -e "$main/.factory/worktrees/153" ]
+  issue 153
+  ask resume
+  expect "once it can be read, it starts and merges" wait_until idle
+  expect "...it is merged" is "$(ticket 153 't.state')" merged
 
   echo "When an engine runs out of usage in one runner, the others switch on their next step"
   parallel_config '{"mode":"light","max_fix_rounds":0,"max_parallel_tickets":2,"fallback":{"sonnet":"haiku"},"test_command":null}'
