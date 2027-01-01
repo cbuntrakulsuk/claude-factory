@@ -42,6 +42,7 @@ the run.
 | `fixer=<engine>` | fix rounds after a fix that didn't pass (see "Fixer" under 2c) |
 | `reviewer=<engine>` | review steps |
 | `tester=<engine>` | test steps |
+| `runner=<engine>` | the short judgments of a background ticket runner (not used by this command yet) |
 | `all=<engine>` | every role |
 | `fallback=<engine>` | replaces any role whose engine runs out of usage (instead of the fallback map) |
 
@@ -72,7 +73,7 @@ If `.factory/config.json` or `.factory/project.md` is missing, stop and tell the
 - `git rev-parse --show-toplevel` works and `git branch --show-current` is not the default branch
   (`gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`). Every ticket commits to this branch.
 - `gh auth status` succeeds.
-- Every engine named in SETTINGS roles (the fixer too, when set), at both levels (leave out the tester in light mode; check it in
+- Every engine named in SETTINGS roles (the fixer too, when set, and the runner), at both levels (leave out the tester in light mode; check it in
   auto mode), and in the fallback map entries those engines can reach, passes
   `bash "<RUNNER>" --check --engine <name>`. Show the `problem` field for any that doesn't.
 - Every command under **Preflight** in project.md succeeds.

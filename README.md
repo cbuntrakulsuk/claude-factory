@@ -180,6 +180,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 |---|---|---|
 | `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. The first fix round uses the implementer's engine, resuming its session. A role can instead be `{ "simple": "<engine>", "complex": "<engine>" }`: the orchestrator rates each ticket simple or complex before implementing (labels `factory:simple` / `factory:complex` force it; unsure means complex) and uses that level's engine. A simple ticket whose implement step fails twice, or whose review still fails after one fix round, is escalated to complex. |
 | `roles.fixer` | unset | Optional engine for fix rounds after the first: when a fix still fails its checks, the next round starts a fresh session on this engine (e.g. a cheap implementer with `"fixer": "sonnet"`). Unset: every fix round uses the implementer. Also a run option, `fixer=<engine>`. |
+| `roles.runner` | `sonnet` | One engine, which the background runner asks for the three things a script can't decide: a ticket's level, whether to test it (`auto`), and which suite failures are new. Each is one short call with no tools and a fixed answer shape, so a cheap engine will do. Labels and settings that decide come first, with no call. After two bad answers it takes the careful choice: complex, tested, and the failure is new. |
 | `fallback` | `{}` | Engine → engine to switch to when it runs out of usage. |
 | `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
@@ -239,7 +240,8 @@ node <plugin>/runner/ticket-runner.js start 412
 This starts a runner of its own for #412 and returns. The runner goes on when you close the session that
 started it. It works in the git worktree `.factory/worktrees/412`, on the branch `factory/412`, so your
 main folder doesn't change. It implements the ticket, then reviews and tests it, and writes
-`.factory/runs/412/report.md`. For now, any failure ends the ticket as blocked, with the reason. It never
+`.factory/runs/412/report.md`. It asks the `roles.runner` engine for the ticket's level, whether to test it
+and which suite failures are new; each answer and its reason is in `state.json`. For now, any failure ends the ticket as blocked, with the reason. It never
 merges, pushes, or changes anything on GitHub.
 
 - **Progress**: `.factory/runs/412/state.json`, and `runner.log` beside it.

@@ -2,5 +2,6 @@
 tests/.tmp/
 tests/.tmp-worktree/
 tests/.tmp-ticket/
+tests/.tmp-judgment/
 # Factory run output, if you dogfood the factory on this repo
 .factory/runs/

@@ -3,7 +3,8 @@
   "roles": {
     "implementer": "sonnet",
     "reviewer": "sonnet",
-    "tester": "sonnet"
+    "tester": "sonnet",
+    "runner": "sonnet"
   },
   "fallback": {},
   "ready_label": "ready-for-agent",

@@ -13,15 +13,20 @@ cat > "$out/stdin.txt"
 # FAKE_ANSWERS: a folder with an answer per step, for the ticket runner's tests. <ticket>-<role>.sh, or else
 # <role>.sh, is sourced for it (role: implementer, reviewer or tester, from the prompt's first line). It
 # can do work, and sets $answer (the final message) or FAKE_MODE. What the step was given is kept in
-# $FAKE_OUT/<ticket>-<role>.{args,env,stdin}.txt.
+# $FAKE_OUT/<ticket>-<role>.{args,env,stdin}.txt, and each call adds "<ticket> <role>" to $FAKE_OUT/calls.txt.
+# A judgment's role is judge-<question>, and its script sets $structured, the answer's JSON, instead. Left
+# empty, the call ends as the real CLI does when the model never gives the shape asked for.
 if [ -n "${FAKE_ANSWERS-}" ]; then
   role=$(sed -n '1s/^# Factory //p' "$out/stdin.txt")
+  if [ "$role" = judge ]; then role="judge-$(sed -n 's/^QUESTION: //p' "$out/stdin.txt" | head -n 1)"; fi
   ticket=$(git symbolic-ref --short HEAD); ticket=${ticket#factory/}
   for f in args env stdin; do mv "$out/$f.txt" "$FAKE_OUT/$ticket-$role.$f.txt"; done
-  answer="" script="$FAKE_ANSWERS/$ticket-$role.sh"
+  echo "$ticket $role" >> "$FAKE_OUT/calls.txt"
+  answer="" structured="" script="$FAKE_ANSWERS/$ticket-$role.sh"
   [ -f "$script" ] || script="$FAKE_ANSWERS/$role.sh"
   # shellcheck disable=SC1090
-  . "$script"
+  [ ! -f "$script" ] || . "$script"
+  case "$role" in judge-*) [ "$FAKE_MODE" != answer ] || FAKE_MODE=judge ;; esac
   answer=${answer//\\/\\\\}; answer=${answer//\"/\\\"}; answer=${answer//$'\n'/\\n}
 fi
 
@@ -42,6 +47,13 @@ done
 case "${FAKE_MODE:-success}" in
   answer)
     result "\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":10,\"num_turns\":2,\"result\":\"$answer\",\"session_id\":\"sess-$role\",\"total_cost_usd\":0.01" ;;
+  judge)
+    if [ -n "$structured" ]; then
+      text=${structured//\\/\\\\}; text=${text//\"/\\\"}
+      result "\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":10,\"num_turns\":2,\"result\":\"$text\",\"structured_output\":$structured,\"session_id\":\"sess-$role\",\"total_cost_usd\":0.001"
+    else
+      result "\"subtype\":\"error_max_structured_output_retries\",\"is_error\":true,\"duration_ms\":10,\"num_turns\":5,\"session_id\":\"sess-$role\",\"total_cost_usd\":0.001"
+    fi ;;
   success)
     result '"subtype":"success","is_error":false,"duration_ms":1234,"num_turns":7,"result":"VERDICT: PASS\nsaid \"session_id\":\"bogus\" here","session_id":"sess-ok","total_cost_usd":0.125' ;;
   credit)

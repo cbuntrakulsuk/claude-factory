@@ -15,11 +15,13 @@ export FACTORY_CLAUDE_BIN="$here/fake-claude.sh" FACTORY_USER_DIR="$tmp/user" FA
 chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
-# These two have their own scratch folders, so they run beside the tests here. Their output is at the end.
+# These have their own scratch folders, so they run beside the tests here. Their output is at the end.
 bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1 &
 worktree_pid=$!
 bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
 ticket_pid=$!
+bash "$here/judgment-tests.sh" > "$tmp/judgment-tests.txt" 2>&1 &
+judgment_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -212,6 +214,25 @@ leftovers() { ps -ef 2>/dev/null | grep -E 'sleep 6(00|11)' | grep -v grep; ps -
 left=$(leftovers)
 expect "child processes stopped too"     is "$left" ""
 [ -n "$left" ] && printf '        left running: %s\n' "$left"
+
+echo "A judgment: a fixed JSON shape, and no tools"
+printf '{"type":"object","properties":{"level":{"type":"string"}}}\n' > "$tmp/shape.json"
+step --step level-1 --role judge --engine sonnet --schema "$tmp/shape.json"
+expect "exits 0"                         is "$rc" 0
+args=$(cat "$tmp/out/args.txt")
+expect "passes the shape"                has "$args" $'--json-schema\n{"type":"object","properties":{"level":{"type":"string"}}}'
+expect "no built-in tools"               has "$args" $'--tools\n\n'
+expect "no MCP servers"                  has "$args" '--strict-mcp-config'
+expect "no skills"                       has "$args" '--disable-slash-commands'
+expect "nothing is allowed"              hasnt "$args" '--allowedTools'
+expect "sends the judge prompt"          file_has "$tmp/out/stdin.txt" '# Factory judge'
+expect "...and the question"             file_has "$tmp/out/stdin.txt" 'Do the thing for #12.'
+step --step level-1 --role judge --engine sonnet
+expect "refused without a shape"         is "$rc" 2
+step --step level-1 --role judge --engine sonnet --schema "$tmp/shape.json" --allow 'Bash(npm test:*)'
+expect "refused with an allow rule"      is "$rc" 2
+step --step review-1 --role review --engine sonnet --schema "$tmp/shape.json"
+expect "a shape is only for a judgment"  is "$rc" 2
 
 echo "Engine check"
 run --check --engine sonnet
@@ -477,6 +498,13 @@ cat "$tmp/ticket-runner-tests.txt"
 printf '\n'
 out=$(tail -n 1 "$tmp/ticket-runner-tests.txt")
 expect "the ticket runner tests all pass" is "$rc" 0
+
+wait "$judgment_pid"; rc=$?
+printf '\n'
+cat "$tmp/judgment-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/judgment-tests.txt")
+expect "the judgment tests all pass"     is "$rc" 0
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

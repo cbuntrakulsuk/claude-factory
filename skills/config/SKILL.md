@@ -27,7 +27,7 @@ Keep every other key, and the file's `_help`, as they are.
 With no arguments, ask with the AskUserQuestion tool (a picker, not a typed reply). Two rounds:
 
 1. One question, multi-select: "What do you want to change?" Options: **Engines** (implementer,
-   reviewer, fixer, tester), **Mode** (auto / light / full), **Watch windows**, **Other settings**
+   reviewer, fixer, tester, runner), **Mode** (auto / light / full), **Watch windows**, **Other settings**
    (fix rounds, close done tickets, review and test order, usage report). If the user picks nothing
    or cancels, stop.
 2. One question per picked area, at most four in the call, plus a last question **Save for** with
@@ -35,7 +35,7 @@ With no arguments, ask with the AskUserQuestion tool (a picker, not a typed repl
    (`.factory/config.json`). Put the more likely one first: this project when `.factory/config.json`
    already sets one of the chosen keys, else all projects.
    - Engines: one question per role the user is likely to change (implementer, reviewer, fixer; the
-     tester only when the mode isn't `light`), each with the available engine names as options, up
+     tester only when the mode isn't `light`; the runner when they ask for it), each with the available engine names as options, up
      to four, current first and labelled "(current)". For the fixer add **None** (fix rounds use the
      implementer). If that would make more than four questions with Save for, ask the roles first
      and Save for in a third round.
@@ -47,12 +47,13 @@ With no arguments, ask with the AskUserQuestion tool (a picker, not a typed repl
 Then save exactly as the arguments below would, check any new engine (see Engines), and reply with the
 one-line summary. Change nothing the user didn't pick.
 - `<role> <engine>` or `<role>=<engine>`, several at once: set `roles.implementer`, `roles.reviewer` or
-  `roles.tester` or `roles.fixer`. Role names: `implementer`, `reviewer`, `tester`, `fixer`; `all` sets
-  every role. `fixer none` removes the fixer (fix rounds then always use the implementer).
+  `roles.tester`, `roles.fixer` or `roles.runner`. Role names: `implementer`, `reviewer`, `tester`, `fixer`,
+  `runner`; `all` sets every role. `runner` is the engine a background ticket runner asks for its short
+  judgments (level, test or not, which suite failures are new); a cheap one will do. `fixer none` removes the fixer (fix rounds then always use the implementer).
 - `<role>.simple <engine>` / `<role>.complex <engine>`: give a role one engine per ticket level, e.g.
   `implementer.simple opencode`. Setting one level on a role that has a single engine turns it into
   `{ "simple": ..., "complex": ... }` with the old engine on the other level. `<role> <engine>` sets it
-  back to one engine for both.
+  back to one engine for both. Not for `runner`, which is always one engine.
 - `fallback <from> <to>`: set one fallback-map entry; `fallback <from> none` removes it.
 - `<key> <value>` for the plain options: `max_fix_rounds` (number), `mode` (`auto`, `full` or `light`), `review_and_test` (`parallel` or
   `sequential`), `on_blocked` (`revert` or `keep`), `close_done` (`true` or `false`), `watch` (`auto`, `true` or `false`; `auto` means on inside herdr), `usage_report` (`true` or `false`), `shutdown_idle_minutes` (number), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),

@@ -8,15 +8,16 @@
 # Required for a step:
 #   --ticket <n>          GitHub issue number
 #   --step <name>         name for this step's files, e.g. implement, review-1, test-2, fix-1
-#   --role <role>         implement | fix | review | test (decides prompt, permissions and limits)
+#   --role <role>         implement | fix | review | test | judge (decides prompt, permissions and limits)
 #   --engine <name>       an engine file name, without .env (see README.md, Engines)
 #   --task <file>         markdown with this step's task: ticket text, BASE, what to test, problems
 # Options:
 #   --resume <id>         continue an earlier session (fix steps); the role prompt is not re-sent
 #   --allow <rule>        extra allowed permission rule, repeatable, e.g. 'Bash(npm test:*)'
-#   --max-turns <n>       turn limit (default per role: implement 200, fix 120, review 60, test 80)
+#   --max-turns <n>       turn limit (default per role: implement 200, fix 120, review 60, test 80, judge 5)
 #   --timeout <t>         wall-clock limit: 45 or 45m (minutes), 90s (seconds); the step is killed
-#                         when it runs out (default per role: implement 60m, fix 40m, review 20m, test 45m)
+#                         when it runs out (default per role: implement 60m, fix 40m, review 20m, test 45m,
+#                         judge 5m)
 #   --max-budget <usd>    spend limit passed to claude --max-budget-usd (API billing only)
 #   --pretest <command>   test steps only: run the project's automated test command once, before the
 #                         tester starts, and give the tester its output instead of having it run the
@@ -32,6 +33,9 @@
 #                         are limited to the worktree and its <ticket>/ folder there (its Bash commands
 #                         are not a security boundary). The summary's paths are then absolute.
 #                         Default: .factory/runs in the repository the step runs in
+#   --schema <file>       judge steps only, and required there: the JSON Schema the answer must have. A
+#                         judge answers one question from its task alone: it gets no tools, MCP servers
+#                         or skills. The answer is "structured_output" in <step>.result.json
 #   --watch               open a terminal window that shows the step live, as readable text
 #                         (its thinking, messages, tool calls and results); see watch-step.sh
 #
@@ -65,7 +69,7 @@ plugin_root=$(cd "$script_dir/.." && pwd)
 user_dir="${FACTORY_USER_DIR:-$HOME/.claude/factory}"
 claude_bin="${FACTORY_CLAUDE_BIN:-claude}"
 
-ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_timeout=15m runs_arg="" check=false watch=false
+ticket="" step="" role="" engine="" task="" resume="" max_turns="" timeout="" budget="" pretest="" suite="" suite_timeout=15m runs_arg="" schema="" check=false watch=false
 allow=()
 
 while [ "$#" -gt 0 ]; do
@@ -84,6 +88,7 @@ while [ "$#" -gt 0 ]; do
     --suite)      need_arg "$@"; suite=$2; shift 2 ;;
     --suite-timeout) need_arg "$@"; suite_timeout=$2; shift 2 ;;
     --runs-dir)   need_arg "$@"; runs_arg=$2; shift 2 ;;
+    --schema)     need_arg "$@"; schema=$2; shift 2 ;;
     --check)      check=true; shift ;;
     --watch)      watch=true; shift ;;
     -h|--help)    sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -196,7 +201,8 @@ case "$role" in
   fix)       role_prompt=implementer; d_turns=120; d_timeout=40m ;;
   review)    role_prompt=reviewer;    d_turns=60;  d_timeout=20m ;;
   test)      role_prompt=tester;      d_turns=80;  d_timeout=45m ;;
-  *)         die "--role must be implement, fix, review or test" ;;
+  judge)     role_prompt=judge;       d_turns=5;   d_timeout=5m ;;
+  *)         die "--role must be implement, fix, review, test or judge" ;;
 esac
 [ -n "$task" ] && [ -f "$task" ] || die "--task must name an existing file"
 max_turns=${max_turns:-$d_turns}
@@ -209,6 +215,12 @@ timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
 [ -z "$pretest" ] || [ "$role" = test ] || die "--pretest is only for --role test"
 [ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || die "--suite is only for --role implement or fix"
+if [ "$role" = judge ]; then
+  [ -n "$schema" ] && [ -f "$schema" ] || die "--role judge needs --schema with an existing file"
+  [ "${#allow[@]}" = 0 ] || die "--allow is not for --role judge, which has no tools"
+elif [ -n "$schema" ]; then
+  die "--schema is only for --role judge"
+fi
 [[ "$suite_timeout" =~ ^([0-9]+)([sm]?)$ ]] || die "--suite-timeout must look like 15, 15m or 90s"
 suite_timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ "${BASH_REMATCH[2]}" = s ] || suite_timeout_s=$(( suite_timeout_s * 60 ))
@@ -245,8 +257,10 @@ case "$role" in
     allowed=("${read_tools[@]}" Skill)
     denied=("${deny_always[@]}" "${no_write[@]}")
     mode=default ;;
+  judge)
+    mode=default ;; # no tools at all, so no rules either (see args below)
 esac
-if [ -n "$runs_arg" ]; then
+if [ -n "$runs_arg" ] && [ "$role" != judge ]; then
   # A bare Read or Edit rule allows any path, the main folder included. Without them the permission
   # mode limits the file tools to the worktree and the --add-dir folder (see args below).
   # This keeps a worker from straying; it is not a security boundary, because the Bash rules aren't
@@ -548,7 +562,7 @@ run_suite() {
     printf '\n\n# Your task\n\n'
   fi
   cat "$task"
-  if [ -n "$runs_arg" ]; then
+  if [ -n "$runs_arg" ] && [ "$role" != judge ]; then
     printf '\n\n# Run folder\n\n'
     printf 'You are working in a git worktree. This run keeps its files outside it, in:\n\n    %s\n\n' "$run_dir"
     printf "That folder already exists. Wherever these instructions say \`.factory/runs/\`, use it instead, by its\n"
@@ -575,10 +589,13 @@ run_suite() {
 } > "$prompt_file" || die "cannot write $prompt_file"
 
 args=(-p --output-format stream-json --verbose
-  --permission-mode "$mode" --max-turns "$max_turns"
-  --allowedTools "$(join_by , "${allowed[@]}")"
-  --disallowedTools "$(join_by , "${denied[@]}")")
-[ -n "$runs_arg" ] && args+=(--add-dir "$run_dir")
+  --permission-mode "$mode" --max-turns "$max_turns")
+if [ "$role" = judge ]; then
+  args+=(--tools "" --strict-mcp-config --disable-slash-commands --json-schema "$(cat "$schema")")
+else
+  args+=(--allowedTools "$(join_by , "${allowed[@]}")" --disallowedTools "$(join_by , "${denied[@]}")")
+  [ -n "$runs_arg" ] && args+=(--add-dir "$run_dir")
+fi
 [ -n "$f_model" ] && args+=(--model "$f_model")
 [ -n "$resume" ] && args+=(--resume "$resume")
 [ -n "$budget" ] && args+=(--max-budget-usd "$budget")

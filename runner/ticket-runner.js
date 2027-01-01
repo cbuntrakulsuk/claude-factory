@@ -13,8 +13,8 @@
 //
 // The runner works on branch factory/<ticket>, in the git worktree .factory/worktrees/<ticket>, made from
 // the branch the main folder is on. It runs implement, then review and test (settings: mode,
-// review_and_test), each with run-step.sh, which also ends a step's processes. Any failure ends the
-// ticket as blocked. It only reads from GitHub, and never merges or removes its worktree or branch.
+// review_and_test), each with run-step.sh, which also ends a step's processes. What a script can't decide
+// it asks the `runner` engine (see judgments.js). Any failure ends the ticket as blocked. It only reads from GitHub, and never merges or removes its worktree or branch.
 //
 // Writes, under .factory/runs/<ticket>/, beside each step's own files (see run-step.sh):
 //   state.json         where the ticket is; replaced whole after every step
@@ -34,6 +34,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const locks = require('./process-lock.js');
+const judgments = require('./judgments.js');
 
 const WINDOWS = process.platform === 'win32';
 const slashes = (p) => p.replace(/\\/g, '/');
@@ -265,7 +266,8 @@ async function work(at, answer, warning) {
 
     const state = { version: 1, ticket: at.ticket, title: '', status: 'running', step: 'prepare', warning,
       work_branch: workBranch, base, branch: at.branch, worktree: slashes(at.worktree), commit: null,
-      mode: settings.mode, tested: null, suite: null, steps: [], summary: [], what_to_test: [], needs_human: [],
+      mode: settings.mode, level: null, level_reason: null, tested: null, test_reason: null,
+      suite: null, suite_failures: [], suite_old_failures: [], suite_reason: null, steps: [], summary: [], what_to_test: [], needs_human: [],
       notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
     const save = (changes) => {
       Object.assign(state, changes, { updated: new Date().toISOString() });
@@ -312,7 +314,7 @@ function issue(at, n, fields) {
 
 async function takeThrough(at, settings, state, save, lock, log) {
   findBash();
-  const ticket = issue(at, at.ticket, 'number,title,body');
+  const ticket = issue(at, at.ticket, 'number,title,body,labels');
   save({ title: ticket.title });
   const ticketText = `Ticket #${at.ticket}: ${ticket.title}\n\n${ticket.body}\n`;
 
@@ -333,38 +335,67 @@ async function takeThrough(at, settings, state, save, lock, log) {
 
   const suite = settings.test_command;
   const step = (name, role, roleSetting, task, extra = []) =>
-    runStep({ at, settings, state, save, lock, log, name, role, engine: engineFor(settings, roleSetting), task, extra });
+    runStep({ at, settings, state, save, lock, log, name, role, engine: engineFor(settings, roleSetting, state.level), task, extra });
+  const judge = {
+    ask: async (question, asked, schema) => {
+      const name = `${question}-${state.steps.filter((s) => s.step.startsWith(`${question}-`)).length + 1}`;
+      const schemaFile = path.join(at.folder, `${name}.schema.json`);
+      fs.writeFileSync(schemaFile, JSON.stringify(schema));
+      return (await step(name, 'judge', 'runner', asked, ['--schema', slashes(schemaFile)])).answer;
+    },
+    note: (text) => { state.problems.push(text); log(text); },
+  };
+  // Settles state.suite from a step's run of it. The result at the ticket's starting commit, when one was
+  // kept, tells which failures are new.
+  const settleSuite = async (summary) => {
+    const suite = suiteResult(summary);
+    if (suite !== 'fail') return save({ suite, suite_reason: suite === 'pass' ? 'every test passed' : null });
+    const baseline = readText(path.join(at.runs, 'suite', `${state.base}.txt`)) || null;
+    save(await judgments.failures(judge, { baseline, output: readText(summary.automated_file), outputFile: summary.automated_file }));
+    return log(`suite: ${state.suite} (${state.suite_reason})`);
+  };
+
+  save({ step: 'level' });
+  save(await judgments.level(judge, settings, ticket));
+  log(`level: ${state.level || 'none'} (${state.level_reason})`);
 
   save({ step: 'implement' });
   const done = await step('implement', 'implement', 'implementer', ticketText, suite ? ['--suite', suite] : []);
   const head = gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   const said = (/\b[0-9a-f]{7,40}\b/.exec(done.section('COMMIT')[0] || '') || [])[0];
   save({ commit: head === state.base ? null : head, summary: done.section('SUMMARY'), notes: done.section('NOTES'),
-    what_to_test: done.section('WHAT TO TEST').map(item),
-    suite: suite ? suiteResult(done.summary) : 'not run (no test command)' });
+    what_to_test: done.section('WHAT TO TEST').map(item) });
   if (head === state.base) throw new Blocked('implement ended without a commit');
   const on = git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out;
   if (on !== at.branch) throw new Blocked(`implement left the worktree on ${on || 'no branch'} instead of ${at.branch}`);
   if (!said || !head.startsWith(said)) throw new Blocked(`implement reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${head}`);
   noteLeftovers(at, state, 'implement');
-  if (state.suite === 'fail') throw new Blocked(`the test suite fails after implement (see ${done.summary.automated_file})`);
+  if (suite) { save({ step: 'failures' }); await settleSuite(done.summary); } else save({ suite: 'not run (no test command)' });
+  if (state.suite === 'fail') {
+    throw new Blocked(`the test suite fails after implement (see ${done.summary.automated_file})`, state.suite_failures);
+  }
 
-  // `auto` decides per ticket from #13 on. Until then it tests.
-  const tested = settings.mode !== 'light';
+  save({ step: 'testing' });
+  save(await judgments.testing(judge, settings, ticket, { whatToTest: done.section('WHAT TO TEST'),
+    changed: gitOrFail(at.worktree, 'diff', '--name-only', `${state.base}..HEAD`) }));
+  const { tested } = state;
+  log(`tested: ${tested} (${state.test_reason})`);
   const review = () => step('review-1', 'review', 'reviewer',
     `${ticketText}${parentText}\nBASE: ${state.base}\nReview the commits BASE..HEAD.\n`);
   const test = () => step('test-1', 'test', 'tester',
     `Ticket #${at.ticket}: ${ticket.title}. Commits BASE..HEAD, BASE = ${state.base}.\n\n` +
-    `WHAT TO TEST:\n${done.section('WHAT TO TEST').join('\n')}\n`, suite ? ['--pretest', suite] : []);
+    `WHAT TO TEST:\n${done.section('WHAT TO TEST').join('\n')}\n` +
+    (state.suite_old_failures.length ? `\nThese failures of the automated tests were there before this ticket. Treat them as known failures:\n${
+      state.suite_old_failures.map((f) => `- ${f}`).join('\n')}\n` : ''), suite ? ['--pretest', suite] : []);
 
   const failures = [];
-  const check = async (one) => { try { judge(state, save, await one()); } catch (e) { failures.push(e); } };
+  const check = async (one) => { try { await readVerdict(state, save, settleSuite, await one()); } catch (e) { failures.push(e); } };
   if (!tested || settings.review_and_test === 'sequential') {
-    save({ tested, step: 'review-1' });
+    save({ step: 'review-1' });
     await check(review);
     if (tested && !failures.length) { save({ step: 'test-1' }); await check(test); }
   } else {
-    save({ tested, step: 'review-1 and test-1' });
+    save({ step: 'review-1 and test-1' });
     await Promise.all([check(review), check(test)]);
   }
   noteLeftovers(at, state, 'the checks');
@@ -373,10 +404,10 @@ async function takeThrough(at, settings, state, save, lock, log) {
   }
 }
 
-// A role with one engine per level uses the complex one until #13 picks a level.
-function engineFor(settings, role) {
+// A role can have one engine for each level of ticket.
+function engineFor(settings, role, level) {
   const engine = (settings.roles || {})[role];
-  const name = engine && typeof engine === 'object' ? engine.complex : engine;
+  const name = engine && typeof engine === 'object' ? engine[level || 'complex'] : engine;
   if (!name) throw new Blocked(`no engine is set for the ${role}`);
   return name;
 }
@@ -386,22 +417,24 @@ function suiteResult(summary) {
   return code === 0 ? 'pass' : code === 124 ? 'not run (timed out)' : code === null ? 'not run' : 'fail';
 }
 
-function judge(state, save, { name, summary, section }) {
+async function readVerdict(state, save, settleSuite, { name, summary, section }) {
   const verdict = ((section('VERDICT')[0] || '').match(/^(PASS|FAIL)\b/) || [])[1];
   const isTest = name.startsWith('test');
   if (isTest) save({ needs_human: section('NEEDS HUMAN').map(item) });
   else save({ suggestions: section('SUGGESTIONS').map(item) });
+  // The suite may have timed out after implement and finished this time. Otherwise it is settled already:
+  // the checks commit nothing.
+  const unsettled = isTest && summary.automated_exit_code !== null && !['pass', 'fail'].includes(state.suite);
+  if (unsettled) await settleSuite(summary);
+  const suiteFailed = unsettled && state.suite === 'fail';
   if (!verdict) throw new Blocked(`${name} ended without a verdict`);
   if (verdict === 'FAIL') {
     const automated = section('AUTOMATED')[0];
     throw new Blocked(`${name} failed`, isTest
-      ? [...section('FAILED').map(item), ...(automated ? [`Automated tests: ${automated}`] : [])] : section('PROBLEMS').map(item));
+      ? [...section('FAILED').map(item), ...(automated ? [`Automated tests: ${automated}`] : []),
+        ...(suiteFailed ? state.suite_failures : [])] : section('PROBLEMS').map(item));
   }
-  // The suite may have timed out after implement and finished this time.
-  if (isTest && summary.automated_exit_code !== null) {
-    save({ suite: suiteResult(summary) });
-    if (state.suite === 'fail') throw new Blocked(`the test suite fails (see ${summary.automated_file})`);
-  }
+  if (suiteFailed) throw new Blocked(`the test suite fails (see ${summary.automated_file})`, state.suite_failures);
 }
 
 function noteLeftovers(at, state, who) {
@@ -463,12 +496,13 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
   save({ steps: [...state.steps, entry] });
   log(`${name}: ${entry.status}`);
   if (!summary) throw new Blocked(`${name} did not run (exit code ${code}): ${lastLines(readText(file('runner.txt')), 3)}`);
-  const result = summary.result_file ? (readJson(file('result.json')) || {}).result || '' : '';
+  const last = (summary.result_file && readJson(file('result.json'))) || {};
+  const result = last.result || '';
   if (!summary.ok) {
     const why = lastLines(readText(file('stderr.txt')), 3) || lastLines(String(result), 3);
     throw new Blocked(`${name} ended as ${summary.status}${why ? `: ${why}` : ''}`);
   }
-  return { name, summary, section: sections(String(result)) };
+  return { name, summary, section: sections(String(result)), answer: last.structured_output };
 }
 
 // ---------------------------------------------------------------------------------------------

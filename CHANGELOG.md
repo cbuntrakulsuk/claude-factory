@@ -5,6 +5,11 @@
 - `runner/ticket-runner.js start <ticket>`: take one ticket through implement, review and test in the
   background, in its own git worktree, ending in a short report. It goes on after the session that
   started it closes. Any failure ends the ticket as blocked. `/factory:run` doesn't use it yet.
+- New role `runner` (default `sonnet`): the engine the background runner asks, in one short call without
+  tools, for a ticket's level, whether to test it, and which suite failures are new. Labels and settings
+  that decide come first. After two bad answers it uses complex, tested, and "the failure is new". Each
+  judgment and its reason is in the ticket's `state.json`.
+- `run-step.sh --role judge --schema <file>`: a step that answers one question in a fixed JSON shape.
 - Node.js is now required, and `/factory:setup` checks for it.
 - `run-step.sh --runs-dir <dir>`: run a step in a git worktree and keep its run files in the main
   folder's `.factory/runs`. Settings are read from the main folder too. The worker's file tools are

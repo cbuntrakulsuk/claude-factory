@@ -89,6 +89,8 @@ FAILED:
 NEEDS HUMAN:
 - [Solo] listen to it -> it sounds right"
 S
+printf '%s\n' 'structured="{\"tested\":true,\"reason\":\"a rule changed\"}"' > "$tmp/answers/judge-testing.sh"
+printf '%s\n' 'structured="{\"level\":\"complex\",\"reason\":\"a rule changes\"}"' > "$tmp/answers/judge-level.sh"
 # Waits for a file named <ticket>.go.
 # shellcheck disable=SC2016
 hold='i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done'
@@ -149,8 +151,8 @@ expect "branch made from the work branch" is "$(git_main rev-parse factory/11~1)
 expect "work branch and base recorded"   is "$(state 11 's.work_branch+" "+s.base')" "work $base"
 expect "commit recorded"                 is "$(state 11 's.commit')" "$sha"
 expect "worktree is on the branch"       is "$(git -C "$main/.factory/worktrees/11" symbolic-ref --short HEAD)" factory/11
-expect "all three steps ran"             is "$(state 11 's.steps.map(x=>x.step+":"+x.status).sort().join()')" 'implement:ok,review-1:ok,test-1:ok'
-expect "a role with levels uses complex" is "$(state 11 's.steps[0].engine')" local
+expect "all three steps ran"             is "$(state 11 's.steps.map(x=>x.step+":"+x.status).sort().join()')" 'implement:ok,level-1:ok,review-1:ok,test-1:ok'
+expect "a complex ticket uses that engine" is "$(state 11 's.steps.find(x=>x.step=="implement").engine')" local
 expect "no step is current at the end"   is "$(state 11 's.step')" null
 expect "suite passed"                    is "$(state 11 's.suite')" pass
 expect "the command got there as it is"  file_has "$runs/11/test-1.automated.txt" 'a  b *'
@@ -197,11 +199,11 @@ printf 'answer="SUMMARY: nothing to do"\n' > "$tmp/answers/14-implementer.sh"; s
 { printf 'touch suite-fails; git add suite-fails\n'; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/15-implementer.sh"; start 15
 start 99
 wait_done 12 13 14 15 99; out=$(cat "$runs"/1[2345]/runner.log)
-expect "light: done without a test step" is "$(state 12 's.status+" "+s.steps.map(x=>x.step).join()')" 'done implement,review-1'
+expect "light: done without a test step" is "$(state 12 's.status+" "+s.steps.map(x=>x.step).join()')" 'done level-1,implement,review-1'
 expect "...the person gets its whole list" file_has "$runs/12/report.md" '- Solo: close it -> it is gone'
 expect "a failed review blocks"          is "$(state 13 's.status+" "+s.reason')" 'blocked review-1 failed'
 expect "...with its problems"            file_has "$runs/13/report.md" 'wrong number -> wrong total'
-expect "sequential: then no test"        is "$(state 13 's.tested+" "+s.steps.length')" 'true 2'
+expect "sequential: then no test"        is "$(state 13 's.tested+" "+s.steps.map(x=>x.step).join()')" 'true level-1,implement,testing-1,review-1'
 expect "no commit blocks"                file_has "$runs/14/report.md" 'Blocked: implement ended without a commit'
 expect "a failing suite blocks"          file_has "$runs/15/report.md" 'Blocked: the test suite fails after implement'
 expect "an unreadable issue blocks"      file_has "$runs/99/report.md" 'Blocked: could not read issue #99'
@@ -276,7 +278,7 @@ fi
 
 wait_done 16 17
 out=$(cat "$runs/16/runner.log")
-expect "auto tests; a failed check waits for the other" is "$(state 16 's.status+" "+s.steps.length')" 'blocked 3'
+expect "auto tests; a failed check waits for the other" is "$(state 16 's.status+" "+s.steps.map(x=>x.step).sort().join()')" 'blocked implement,level-1,review-1,test-1,testing-1'
 expect "no test command is no problem"   is "$(sed -n '/^## Problems left/,$p' "$runs/17/report.md" | sed -n 3p)" 'None.'
 
 echo "It only reads"
