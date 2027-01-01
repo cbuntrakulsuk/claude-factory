@@ -51,6 +51,8 @@ let that decide; don't fail a ticket on a hunch.
 
 When your task says this is a **fix review**, the range is only the fix commits. Check that each listed
 problem is actually fixed and that the fix doesn't break something else; don't re-review the whole ticket.
+A **ticket** problem still applies here: report it if checking the fix shows that no commit could meet
+the ticket.
 
 When your task says this is a **conflict fix review**, the fix is how the work branch's conflicts were
 resolved in the merge commit, and any commits after that merge commit. Review only how those named files

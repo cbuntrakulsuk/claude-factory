@@ -764,8 +764,15 @@ function suiteResult(summary) {
 }
 
 // A [ticket] problem says the ticket itself is wrong, so that no commit could meet it; its text is why.
-const TICKET_PROBLEM = /^\[ticket\]\s*(\S.*)$/i;
-const ticketProblem = (items) => (items.map((line) => TICKET_PROBLEM.exec(line)).find(Boolean) || [])[1];
+const TICKET_PROBLEM = /^(?:[-*•]\s*)?(?:\*\*)?\[ticket\](?:\*\*)?:?\s*(.*)$/i;
+function ticketProblem(items) {
+  const i = items.findIndex((line) => TICKET_PROBLEM.test(line));
+  if (i < 0) return null;
+  const after = TICKET_PROBLEM.exec(items[i])[1].trim();
+  if (after) return after;
+  const next = (items[i + 1] || '').trim();
+  return next && !/^\[/.test(next) ? next : null;
+}
 
 // Reads a review's or test's result into the state. Gives what it found, and its name if it failed.
 async function readVerdict(state, save, settleSuite, { name, summary, section }) {

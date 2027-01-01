@@ -368,7 +368,9 @@ For an untested ticket only the review's verdict and the suite's new failures co
 Clear `suite_failures` when a new fix step's suite result comes in; the latest one is what counts.
 
 - **Both PASS** (untested: the review passes), and no `suite_failures`: go to d.
-- **Any FAIL**, or `suite_failures`: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
+- **A `[ticket]` problem** in a review's PROBLEMS: block the ticket at once (see **Blocking a ticket**),
+  using the text after `[ticket]` as the reason, without a fix round, whether fix rounds are left or not.
+- **Any other FAIL**, or `suite_failures`: if `fix_rounds` < SETTINGS `max_fix_rounds`, do one fix round:
   1. Record `FIX_BASE=$(git rev-parse HEAD)`. Label `factory:fixing`. Increment `fix_rounds`.
   2. Role `fix`. Pick the engine and session (see **Fixer** below). The first fix round, or every
      round when no fixer is set: the implementer's engine, `--resume <implement session>`. A later
