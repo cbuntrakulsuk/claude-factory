@@ -207,22 +207,24 @@ expect "the timeout is reported"         file_has "$tmp/timeout/stdout.txt" '"st
 
 if [ -r "/proc/$$/winpid" ]; then
   echo "Without a Windows job object the step stops with an error"
-  no_job() { # no_job <name> <sed script for step-job.ps1> <arguments...>
+  no_job() { # no_job <name> <seconds to answer in> <sed script for step-job.ps1> <arguments...>
     mkdir -p "$tmp/$1"
     cp -R "$here/../runner" "$here/../roles" "$here/../engines" "$tmp/$1/"
-    sed -i "$2" "$tmp/$1/runner/step-job.ps1"
-    sed -i 's/ job_timeout=30$/ job_timeout=3/' "$tmp/$1/runner/run-step.sh"
+    sed -i "$3" "$tmp/$1/runner/step-job.ps1"
+    sed -i "s/ job_timeout=30\$/ job_timeout=$2/" "$tmp/$1/runner/run-step.sh"
     out=$(cd "$tree" && FAKE_OUT="$tmp/$1" FAKE_COMMIT=1 bash "$tmp/$1/runner/run-step.sh" --ticket 12 --engine sonnet \
-      --task "$tmp/task.md" --runs-dir "$runs" "${@:3}" 2>"$tmp/stderr.txt"); rc=$?
+      --task "$tmp/task.md" --runs-dir "$runs" "${@:4}" 2>"$tmp/stderr.txt"); rc=$?
   }
-  no_job job-fails 's/(job, GetCurrentProcess())/(job, IntPtr.Zero)/' --step fix-20 --role fix
+  no_job job-fails 30 's/(job, GetCurrentProcess())/(job, IntPtr.Zero)/' --step fix-20 --role fix
   expect "job refused: exits 2"          is "$rc" 2
   expect "...says why"                   file_has "$tmp/stderr.txt" 'AssignProcessToJobObject failed: Windows error 6'
   expect "...the worker never started"   [ ! -e "$tmp/job-fails/args.txt" ]
-  no_job job-slow 's/^.ErrorActionPreference.*/Start-Sleep 8/' --step fix-21 --role fix
+  no_job job-slow 3 's/^.ErrorActionPreference.*/Start-Sleep 8/' --step fix-21 --role fix
   expect "no answer in time: exits 2"    is "$rc" 2
   expect "...says why"                   file_has "$tmp/stderr.txt" 'did not answer within 3s'
-  no_job job-broken '1s/^/syntax error (\n/' --step test-22 --role test --pretest "touch '$tmp/job-broken/suite-ran'"
+  no_job job-halfway 5 's/^.ErrorActionPreference.*/[Console]::Out.Write("failed: one half"); Start-Sleep 5; [Console]::Out.WriteLine(" and the other"); exit 1/' --step fix-23 --role fix
+  expect "time ends halfway through the answer: all of it is read" file_has "$tmp/stderr.txt" '(one half and the other)'
+  no_job job-broken 30 '1s/^/syntax error (\n/' --step test-22 --role test --pretest "touch '$tmp/job-broken/suite-ran'"
   expect "script broken: exits 2"        is "$rc" 2
   expect "...names the test suite"       file_has "$tmp/stderr.txt" 'its test suite can'
   expect "...and what PowerShell said"   file_has "$tmp/stderr.txt" 'job object (At '

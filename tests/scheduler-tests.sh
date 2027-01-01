@@ -3,6 +3,8 @@
 # bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files]. Without a part, all run side by side, each in a
 # project of its own. No model calls (see fake-claude.sh) and no GitHub (see fake-gh.js).
 
+# The checks are called through expect and wait_until.
+# shellcheck disable=SC2329
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
@@ -79,7 +81,6 @@ fi
 echo "suite at $(git rev-parse HEAD)"; cat fails.txt 2>/dev/null; test ! -s fails.txt
 S
 git_main add -A; git_main commit -qm one
-base=$(git_main rev-parse HEAD)
 
 finish() {
   expect "nothing was pushed"            is "$(git -C "$tmp/origin.git" for-each-ref)" ""
@@ -213,6 +214,7 @@ if $on_windows; then
 else
   before_work 53 <<< 'mkdir held.local; touch held.local/x; chmod a-w held.local'
 fi
+# shellcheck disable=SC2016
 printf '%s\n' 'answer="VERDICT: PASS"; : > "$FAKE_ANSWERS/53.reviewing"' "$hold" > "$tmp/answers/53-reviewer.sh"
 ask queue 53
 wait_until [ -f "$tmp/answers/53.reviewing" ]
@@ -268,7 +270,9 @@ if [ "$part" = files ]; then
   before_work 71 <<< 'git -c protocol.file.allow=always submodule --quiet update --init 2>&1'
   before_work 72 <<< 'git -c protocol.file.allow=always submodule --quiet update --init 2>&1; git -C lib -c user.name=t -c user.email=t@t commit -q --allow-empty -m new; git add lib'
   # Once 71 is merged into, its report.md can't be replaced.
+  # shellcheck disable=SC2016
   printf '%s\n' 'rm "$FAKE_MAIN/.factory/runs/71/report.md"; mkdir "$FAKE_MAIN/.factory/runs/71/report.md"' > "$tmp/answers/once.sh"
+  # shellcheck disable=SC2016
   { echo 'echo a > "$FAKE_MAIN/a.txt"; git -C "$FAKE_MAIN" add a.txt; git -C "$FAKE_MAIN" commit -qm a'; cat "$tmp/answers/71-implementer.sh"; } > "$tmp/answers/x"; mv "$tmp/answers/x" "$tmp/answers/71-implementer.sh"
   ask queue 71 72; wait_until idle
   expect "merged, whatever became of the report" is "$([ -f "$tmp/answers/once.done" ] && ticket 71 't.state')" merged

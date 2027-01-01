@@ -113,6 +113,7 @@ NEEDS HUMAN:
 S
 answer 101-judge-failures <<< 'structured="{\"new_failures\":[\"SomeTest: expected 1\"],\"old_failures\":[],\"reason\":\"new\"}"'
 # 102, 103: the review never passes. 103 has a fixer.
+# shellcheck disable=SC2016
 bad_review='answer="VERDICT: FAIL
 PROBLEMS:
 - [bug] a.js:$call still wrong -> wrong total"'
@@ -140,6 +141,7 @@ S
 answer 112-implementer <<< 'FAKE_MODE=noresult'
 answer 113-implementer <<< "$lib; if [ -n \"\$resumed\" ]; then commits; else answer='I am done'; fi"
 answer 114-implementer <<< 'answer="I am done"'
+# shellcheck disable=SC2016
 answer 115-reviewer <<< 'if [ "$call" = 1 ]; then answer="Looks fine"; else answer="VERDICT: PASS"; fi'
 answer 116-implementer <<< "$lib; if [ \"\$call\" = 1 ] || [ \"\$call\" = 4 ]; then commits; else answer='Nothing to fix'; fi"
 answer 116-reviewer <<< "if [ \"\$call\" = 1 ]; then $bad_review; else answer='VERDICT: PASS'; fi"
@@ -175,6 +177,7 @@ cat >> "$tmp/commits.sh" <<'S'
 on() { grep -qx -- "$1" "$FAKE_OUT/$ticket-$role.args.txt"; }
 S
 answer 150-implementer <<< "$lib; if on haiku; then FAKE_MODE=credit; else commits; fi"
+# shellcheck disable=SC2016
 answer 150-reviewer <<< 'if grep -qx -- sonnet "$FAKE_OUT/$ticket-$role.args.txt"; then FAKE_MODE=credit; else answer="VERDICT: PASS"; fi'
 for n in 141 144; do answer "$n-implementer" <<< "$lib; if on sonnet; then FAKE_MODE=credit; else commits; fi"; done
 answer 142-implementer <<< 'echo half > half.txt; FAKE_MODE=credit'
@@ -196,6 +199,7 @@ answer 161-implementer <<< "$lib; if [ \"\$call\" = 1 ]; then commits; $wrong; e
 answer 162-implementer <<< "$lib; if [ \"\$call\" -le 2 ]; then commits; fi; if [ \"\$call\" = 2 ]; then $wrong; elif [ \"\$call\" = 3 ]; then answer='COMMIT: 0123456789'; fi"
 cp "$tmp/answers/104-reviewer.sh" "$tmp/answers/162-reviewer.sh"
 answer 163-implementer <<< "$lib; if [ \"\$call\" = 1 ]; then commits; else commits 'Solo: press it -> it beeps'; fi"
+# shellcheck disable=SC2016
 answer 163-tester <<< 'if [ "$call" = 1 ]; then answer="VERDICT: FAIL
 It never opened."; else answer="VERDICT: PASS"; fi'
 answer 164-reviewer <<< "if [ \"\$call\" = 1 ]; then answer='VERDICT: PASS'; else $bad_review; fi"

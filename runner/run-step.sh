@@ -105,7 +105,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ "$role" = suite ]; then
-  [ -z "$engine$task$resume$pretest$schema" ] && ! $check || die "--role suite takes only --suite, --suite-timeout and --runs-dir"
+  if [ -n "$engine$task$resume$pretest$schema" ] || $check; then
+    die "--role suite takes only --suite, --suite-timeout and --runs-dir"
+  fi
   engine=none
 fi
 [ -n "$engine" ] || die "--engine is required"
@@ -439,7 +441,7 @@ trap 'stop_early 129' HUP
 # own process group, after calling the function <setup> there, and set child_pid. An empty <stderr>
 # joins it to stdout. Call child_done once it has been waited for.
 start_child() {
-  local name ready="" command_file="$run_dir/$step.command.sh" job_errors="$run_dir/$step.job.txt"
+  local name ready="" rest="" command_file="$run_dir/$step.command.sh" job_errors="$run_dir/$step.job.txt"
   starting=true
   set -m
   if $on_windows; then
@@ -462,7 +464,14 @@ start_child() {
   fi
   set +m
   if $on_windows; then
-    [ -z "$job_stdout" ] || read -r -t "$job_timeout" -u "$job_stdout" ready 2>/dev/null
+    if [ -n "$job_stdout" ]; then
+      IFS= read -r -t "$job_timeout" -u "$job_stdout" ready 2>/dev/null
+      # Out of time halfway through the line: the rest of it is on its way.
+      if [ "$?" -gt 128 ] && [ -n "$ready" ]; then
+        IFS= read -r -t "$job_timeout" -u "$job_stdout" rest 2>/dev/null
+        ready+=$rest
+      fi
+    fi
     ready=${ready%$'\r'}
     if [ "$ready" != ready ]; then
       ready=${ready#failed: }
