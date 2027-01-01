@@ -208,6 +208,22 @@ FAILED:
 - it closes: it stayed open"'
 answer 165-reviewer <<< "$bad_review"
 answer 165-implementer <<< "$lib; if [ -n \"\$resumed\" ]; then FAKE_MODE=credit; else commits; fi"
+# 166, 169: the review says the ticket itself is wrong, with fix rounds left / with none left.
+# 167: an ordinary failed review still goes to a fix round. 168: the fix review says the ticket is wrong.
+answer 166-reviewer <<'S'
+answer="VERDICT: FAIL
+PROBLEMS:
+- [ticket] acceptance criteria 1 and 2 contradict each other -> no commit can meet both"
+S
+cp "$tmp/answers/166-reviewer.sh" "$tmp/answers/169-reviewer.sh"
+answer 167-reviewer <<< "if [ \"\$call\" = 1 ]; then $bad_review; else answer='VERDICT: PASS'; fi"
+answer 168-reviewer <<'S'
+if [ "$call" = 1 ]; then answer="VERDICT: FAIL
+PROBLEMS:
+- [bug] a.js:1 wrong number -> wrong total"; elif [ "$call" = 2 ]; then answer="VERDICT: FAIL
+PROBLEMS:
+- [ticket] the ticket asks for two first lines -> a person has to correct it"; else answer="VERDICT: PASS"; fi
+S
 
 suite='"test_command":"test ! -f suite-fails || { echo SomeTest: expected 1; exit 1; }"'
 run "{\"mode\":\"full\",$suite}" 101
@@ -234,6 +250,8 @@ run '{"mode":"light","rate_limit_wait_seconds":1}' 145
 run '{"mode":"light","fallback":{"sonnet":"haiku"},"rate_limit_retries":1,"rate_limit_wait_seconds":1}' 146
 run '{"mode":"auto","roles":{"runner":"opus"}}' 147
 run '{"mode":"light","roles":{"implementer":"haiku"},"fallback":{"haiku":"opus","sonnet":"haiku"}}' 150
+run '{"mode":"light"}' 166 167 168
+run '{"mode":"light","max_fix_rounds":0}' 169
 wait_all
 
 echo "A fix round"
@@ -345,6 +363,25 @@ expect "a blocked ticket's too"          is "$(state 132 's.status') $(stashed '
 expect "...in its report"                file_has "$(report 132)" '"factory #132 blocked leftovers": half.txt'
 expect "...and its worktree is kept"     is "$(tree 132 symbolic-ref --short HEAD)" factory/132
 expect "the tester's too"                file_has "$(report 133)" '"factory #133 checks leftovers": shot.txt'
+
+echo "A review that says the ticket itself is wrong"
+expect "blocks at once, with no fix round" is "$(steps 166) $(state 166 's.status+" "+s.fix_rounds')" 'implement:ok review-1:ok blocked 0'
+expect "...and the implementer is not called again" is "$(calls 166 implementer)" 1
+expect "...with the review's reason"     is "$(state 166 's.reason')" \
+  'the ticket is wrong: acceptance criteria 1 and 2 contradict each other -> no commit can meet both'
+expect "...in the report too"            file_has "$(report 166)" \
+  'Blocked: the ticket is wrong: acceptance criteria 1 and 2 contradict each other -> no commit can meet both'
+expect "...not as a failed review"       file_hasnt "$(report 166)" 'review-1 failed'
+expect "...and its problem is listed"    file_has "$(report 166)" '- [ticket] acceptance criteria 1 and 2 contradict each other -> no commit can meet both'
+expect "no fix rounds left: the same reason" is "$(steps 169) $(state 169 's.status+" "+s.reason')" \
+  'implement:ok review-1:ok blocked the ticket is wrong: acceptance criteria 1 and 2 contradict each other -> no commit can meet both'
+expect "a fix review that says so blocks too" is "$(steps 168) $(state 168 's.status+" "+s.fix_rounds')" \
+  'implement:ok review-1:ok fix-1:ok review-2:ok blocked 1'
+expect "...and starts no second fix"     is "$(calls 168 implementer) $(state 168 's.reason')" \
+  '2 the ticket is wrong: the ticket asks for two first lines -> a person has to correct it'
+expect "an ordinary failed review still gets a fix" is "$(steps 167) $(state 167 's.status')" \
+  'implement:ok review-1:ok fix-1:ok review-2:ok done'
+expect "...and is not reported as a wrong ticket" file_hasnt "$(report 167)" 'the ticket is wrong'
 
 echo "Out of usage, and rate limits"
 on_engines() { state "$1" 's.steps.map(x=>x.step+":"+x.engine+":"+x.status).join(" ")'; }

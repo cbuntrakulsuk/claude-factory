@@ -33,6 +33,10 @@ Report only what must be fixed before this ticket is done:
   function and its file.
 - **overbuilt**: code clearly beyond what the ticket needs: options nothing uses, an abstraction with a
   single use and no need for it, branches that can't run. Name what can go.
+- **ticket**: the ticket itself is wrong, so that no commit could meet it: two acceptance criteria
+  contradict each other, a criterion can't be met as written, or the ticket contradicts the parent spec.
+  Say what is wrong and why no code change can fix it. Use this only when no commit could meet the
+  ticket; a problem that code can fix still goes to a fix round under one of the types above.
 
 Report **duplicate** and **overbuilt** only when the case is clear: a failed review costs a whole fix
 round. When it's arguable (the existing code would need a real redesign to fit, the extra code might
@@ -79,6 +83,7 @@ Exactly this shape and nothing else:
 VERDICT: PASS | FAIL
 PROBLEMS:
 - [bug|spec|standard|scope|duplicate|overbuilt] <file:line> <what is wrong> -> <what it causes, which rule/criterion, or which existing code to use>
+- [ticket] <what is wrong with the ticket> -> <why no code change can fix it>
 CRITERIA:
 - [met|partial|missing] <criterion, shortened>
 SUGGESTIONS:
@@ -87,5 +92,7 @@ SUGGESTIONS:
 
 Write `PROBLEMS: none` when there are none. VERDICT is FAIL exactly when PROBLEMS is not empty;
 SUGGESTIONS never affect it. Leave out the SUGGESTIONS section when you have none.
+A `[ticket]` problem blocks the ticket at once with its text as the reason, without a fix round, so use
+it only when no commit could meet the ticket.
 For a fix review or a conflict fix review, list under CRITERIA the problems you were checking instead, as
 `[fixed|not fixed]`.

@@ -149,5 +149,25 @@ expect "...the review is a conflict review" file_has "$tmp/out/33-reviewer-2.std
 expect "...naming the merge commit"      file_has "$tmp/out/33-reviewer-2.stdin.txt" "MERGE: $(tree 33 rev-parse HEAD)"
 expect "...and the fix resolved the file" is "$(tree 33 show HEAD:work-33.txt)" resolved
 
+echo "A fix review can say the ticket itself is wrong"
+printf '{"number":34,"title":"Ticket 34","body":"Do the thing.","labels":[]}\n' > "$tmp/gh/34.json"
+run start 34 --branch work
+ended 34
+echo theirs > "$main/work-34.txt"; git_main add work-34.txt; git_main commit -qm "Another ticket 34"
+w34=$(git_main rev-parse HEAD)
+tree 34 merge -q --no-edit work > /dev/null 2>&1
+cp "$tmp/answers/33-implementer.sh" "$tmp/answers/34-implementer.sh"
+cat > "$tmp/answers/34-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then answer="VERDICT: PASS"; else answer="VERDICT: FAIL
+PROBLEMS:
+- [ticket] the ticket asks for both versions -> a person has to correct it"; fi
+S
+run merge-fix 34 conflict "$w34"; ended 34
+expect "the fix review blocks the merge at once" is "$(state 34 's.merge.status+" "+s.merge.reason+" "+s.merge_tries')" \
+  'blocked the ticket is wrong: the ticket asks for both versions -> a person has to correct it 1'
+expect "...with its problem listed"       is "$(state 34 's.merge.problems.join()')" \
+  '[ticket] the ticket asks for both versions -> a person has to correct it'
+expect "...and no second fix starts"      is "$(calls 34 implementer)" 2
+
 printf '\n%s merge tests passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

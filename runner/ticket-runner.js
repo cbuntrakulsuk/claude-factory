@@ -505,6 +505,10 @@ async function mergeFix(at, kind, given, answer) {
           problems = e.problems && e.problems.length ? e.problems : [e.message];
           continue;
         }
+        if (verdict.ticketWrong) {
+          return finish('blocked', { reason: `the ticket is wrong: ${verdict.ticketWrong}`,
+            problems: [...new Set([...(problem.failures || []), ...problems, ...verdict.found.review_problems].filter(Boolean))] });
+        }
         if (!verdict.failed) return finish('fixed', { review_pending: false });
         problems = verdict.found.review_problems;
         lastFailure = 'the fix review failed';
@@ -682,11 +686,13 @@ async function takeThrough(at, settings, state, save, lock, log) {
     const reviewName = `review-${round}`;
     const errors = [], failed = []; // steps that gave no result, and checks that failed
     const found = {}; // what a check didn't get to stays as it was
+    let ticketWrong = null; // a review says the ticket itself is wrong, so no fix can meet it
     const check = async (one) => {
       try {
         const verdict = await readVerdict(state, save, settleSuite, await one());
         Object.assign(found, verdict.found);
         if (verdict.failed) failed.push(verdict.failed);
+        if (verdict.ticketWrong) ticketWrong = verdict.ticketWrong;
       } catch (e) { errors.push(e); }
     };
     if (!tested || settings.review_and_test === 'sequential') {
@@ -704,6 +710,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
     }
     save(found);
     if (state.suite === 'fail') failed.push('the test suite fails');
+    if (ticketWrong) throw new Blocked(`the ticket is wrong: ${ticketWrong}`, whatFailed(state));
     const out = errors.find((e) => e.outOfUsage);
     if (out) throw out;
     if (errors.length) throw new Blocked(errors.map((e) => e.message).join('; '), whatFailed(state));
@@ -756,14 +763,19 @@ function suiteResult(summary) {
   return code === 0 ? 'pass' : code === 124 ? 'not run (timed out)' : code === null ? 'not run' : 'fail';
 }
 
+// A [ticket] problem says the ticket itself is wrong, so that no commit could meet it; its text is why.
+const TICKET_PROBLEM = /^\[ticket\]\s*(\S.*)$/i;
+const ticketProblem = (items) => (items.map((line) => TICKET_PROBLEM.exec(line)).find(Boolean) || [])[1];
+
 // Reads a review's or test's result into the state. Gives what it found, and its name if it failed.
 async function readVerdict(state, save, settleSuite, { name, summary, section }) {
   const passed = verdictOf(section) === 'PASS';
   const problems = (lines) => (passed ? [] : lines.length ? lines : [`${name} failed, but didn't say on what`]);
   const failed = passed ? null : `${name} failed`;
   if (name.startsWith('review')) {
+    const items = section('PROBLEMS').map(item);
     save({ suggestions: [...state.suggestions, ...section('SUGGESTIONS').map(item)] });
-    return { failed, found: { review_problems: problems(section('PROBLEMS').map(item)) } };
+    return { failed, ticketWrong: passed ? null : ticketProblem(items), found: { review_problems: problems(items) } };
   }
   const failures = section('FAILED').map(item), automated = section('AUTOMATED')[0];
   const earlier = (line) => item(line).replace(/ \(passed in an earlier round\)$/, '');

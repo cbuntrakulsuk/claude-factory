@@ -10,6 +10,9 @@
   tries the ticket is blocked and the work branch is unchanged. Failures already on the work branch don't
   stop the merge. Uncommitted files in the way are named, never touched. `scheduler.js resume` goes on with
   what is left. `/factory:run` doesn't use it yet.
+- A review can report a `[ticket]` problem when the ticket itself is wrong and no commit could meet it,
+  giving the reason. The ticket runner and merge fixes then block the ticket at once with that reason,
+  without a fix step or using up fix rounds. Other failed reviews work as before.
 - `ticket-runner.js start <ticket> --branch <branch>`: start from a branch that isn't checked out.
 - `run-step.sh --role suite`: only run the test suite, with no worker.
 - On Windows, ending a step with `taskkill /T` no longer leaves programs running that its worker had

@@ -247,6 +247,8 @@ It handles failures as `/factory:run` does, without asking anyone:
 
 - What the review, the test and the suite find goes into one fix round, then a re-test of the failed steps
   and a review of only the fix, up to `max_fix_rounds`.
+- A review that finds the ticket itself wrong (a `[ticket]` problem that no commit could meet) blocks the
+  ticket at once with that reason, without a fix round.
 - A step that fails or times out runs once more, and a worker that didn't commit is asked to finish. A
   simple ticket can move to the complex engines, once.
 - A rate limit is waited out. An engine out of usage gives way to its `fallback`. With none left the ticket
