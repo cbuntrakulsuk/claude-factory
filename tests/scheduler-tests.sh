@@ -593,6 +593,27 @@ expect "the review covers only the fix commit" is "$(sed -n 's/^BASE: //p' "$run
 expect "...leaving out the merge's other work" file_has "$runs/84/review-merge-1.task.md" 'leave it out'
 expect "...the judgment compared with the work branch" file_has "$tmp/out/84-judge-failures.stdin.txt" "suite at $(git_main rev-parse "$m84^2")"
 
+echo "A suite fix review finds an impossible ticket"
+issue 92
+new_file d.txt base
+cp "$tmp/answers/84-implementer.sh" "$tmp/answers/92-implementer.sh"
+cat > "$tmp/answers/92-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then answer="VERDICT: PASS"; else answer="VERDICT: FAIL
+PROBLEMS:
+- [ticket] incompatible requirements
+  -> d.txt must be both empty and nonempty"; fi
+S
+judge '\"NewTest\"' '' 92
+ask queue 92; wait_until idle
+reason='the ticket is wrong: incompatible requirements -> d.txt must be both empty and nonempty'
+expect "the board shows the full reason" is "$(ticket 92 't.state+" "+t.reason')" "blocked $reason"
+expect "...and both problems" is "$(ticket 92 't.problems.join("|")')" 'NewTest|[ticket] incompatible requirements -> d.txt must be both empty and nonempty'
+expect "the merge blocks on its first try" is "$(get "$runs/92/state.json" 's.merge.status+" "+s.merge_tries+" "+s.merge.reason')" "blocked 1 $reason"
+expect "...without another fix" is "$(grep -c '^92 implementer$' "$tmp/out/calls.txt")" 2
+expect "...and reports the reason" file_has "$runs/92/report.md" "Blocked: $reason"
+expect "the ticket stayed off work" is "$(git_main show work:d.txt)" base
+: > "$main/fails.txt"; git_main add fails.txt; commit_main 'tests pass again'
+
 echo "Failures already on the work branch don't become a fix step"
 new_file e.txt base
 before_work 85 <<'S'

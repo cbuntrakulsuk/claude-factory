@@ -216,7 +216,23 @@ PROBLEMS:
 - [ticket] acceptance criteria 1 and 2 contradict each other -> no commit can meet both"
 S
 cp "$tmp/answers/166-reviewer.sh" "$tmp/answers/169-reviewer.sh"
-answer 167-reviewer <<< "if [ \"\$call\" = 1 ]; then $bad_review; else answer='VERDICT: PASS'; fi"
+answer 167-reviewer <<'S'
+if [ "$call" = 1 ]; then answer="VERDICT: FAIL
+PROBLEMS:
+- [spec] app.js:12 the UI omits the literal label
+  [ticket] -> criterion 2 fails"; else answer="VERDICT: PASS"; fi
+S
+answer 170-reviewer <<'S'
+answer="VERDICT: FAIL
+PROBLEMS:
+- [bug] app.js:1 wrong number -> wrong total
+- [ticket] criteria 1 and 2 conflict
+  -> one file cannot have two first lines
+- [spec] app.js:3 missing label -> criterion 3 fails
+CRITERIA:
+- [missing] first line"
+S
+cp "$tmp/answers/164-tester.sh" "$tmp/answers/170-tester.sh"
 answer 168-reviewer <<'S'
 if [ "$call" = 1 ]; then answer="VERDICT: FAIL
 PROBLEMS:
@@ -250,7 +266,11 @@ run '{"mode":"light","rate_limit_wait_seconds":1}' 145
 run '{"mode":"light","fallback":{"sonnet":"haiku"},"rate_limit_retries":1,"rate_limit_wait_seconds":1}' 146
 run '{"mode":"auto","roles":{"runner":"opus"}}' 147
 run '{"mode":"light","roles":{"implementer":"haiku"},"fallback":{"haiku":"opus","sonnet":"haiku"}}' 150
-run '{"mode":"light"}' 166 167 168
+run '{"mode":"light"}' 166 167
+labels='{"name":"factory:simple"}'
+run "{\"mode\":\"light\",$levels}" 168
+labels=""
+run '{"mode":"full","review_and_test":"parallel"}' 170
 run '{"mode":"light","max_fix_rounds":0}' 169
 wait_all
 
@@ -379,6 +399,11 @@ expect "a fix review that says so blocks too" is "$(steps 168) $(state 168 's.st
   'implement:ok review-1:ok fix-1:ok review-2:ok blocked 1'
 expect "...and starts no second fix"     is "$(calls 168 implementer) $(state 168 's.reason')" \
   '2 the ticket is wrong: the ticket asks for two first lines -> a person has to correct it'
+expect "...without escalating"           is "$(state 168 's.level+" "+s.escalated')" 'simple false'
+reason='the ticket is wrong: criteria 1 and 2 conflict -> one file cannot have two first lines'
+expect "a wrapped reason blocks despite a parallel test failure" is "$(state 170 's.status+" "+s.fix_rounds+" "+s.reason')" "blocked 0 $reason"
+expect "...and reaches the report"       file_has "$(report 170)" "Blocked: $reason"
+expect "...with all three findings and the test failure" is "$(state 170 's.problems.length+" "+s.problems[3]')" '4 it closes: it stayed open'
 expect "an ordinary failed review still gets a fix" is "$(steps 167) $(state 167 's.status')" \
   'implement:ok review-1:ok fix-1:ok review-2:ok done'
 expect "...and is not reported as a wrong ticket" file_hasnt "$(report 167)" 'the ticket is wrong'

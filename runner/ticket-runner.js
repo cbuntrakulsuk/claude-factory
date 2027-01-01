@@ -764,14 +764,21 @@ function suiteResult(summary) {
 }
 
 // A [ticket] problem says the ticket itself is wrong, so that no commit could meet it; its text is why.
-const TICKET_PROBLEM = /^(?:[-*•]\s*)?(?:\*\*)?\[ticket\](?:\*\*)?:?\s*(.*)$/i;
-function ticketProblem(items) {
-  const i = items.findIndex((line) => TICKET_PROBLEM.test(line));
-  if (i < 0) return null;
-  const after = TICKET_PROBLEM.exec(items[i])[1].trim();
-  if (after) return after;
-  const next = (items[i + 1] || '').trim();
-  return next && !/^\[/.test(next) ? next : null;
+const TICKET_PROBLEM = /^(?:\*\*)?\[ticket\](?:\*\*)?(?:\s+|:\s*)(.+)$/i;
+function reviewProblems(lines) {
+  // Keep list boundaries until after joining wrapped text. A continuation can quote [ticket].
+  const items = [];
+  for (const line of lines) {
+    const bullet = /^(?:[-*•]|\d+[.)])(?:\s+|(?=\[))/.exec(line);
+    if (bullet || !items.length) items.push(line.slice(bullet ? bullet[0].length : 0));
+    else items[items.length - 1] += ' ' + line;
+  }
+  for (const problem of items) {
+    const ticket = TICKET_PROBLEM.exec(problem);
+    if (ticket) return { items, ticketWrong: ticket[1] };
+  }
+  // Preserve the existing input to the fixer for ordinary reviews.
+  return { items: lines.map(item), ticketWrong: null };
 }
 
 // Reads a review's or test's result into the state. Gives what it found, and its name if it failed.
@@ -780,9 +787,9 @@ async function readVerdict(state, save, settleSuite, { name, summary, section })
   const problems = (lines) => (passed ? [] : lines.length ? lines : [`${name} failed, but didn't say on what`]);
   const failed = passed ? null : `${name} failed`;
   if (name.startsWith('review')) {
-    const items = section('PROBLEMS').map(item);
+    const { items, ticketWrong } = reviewProblems(section('PROBLEMS'));
     save({ suggestions: [...state.suggestions, ...section('SUGGESTIONS').map(item)] });
-    return { failed, ticketWrong: passed ? null : ticketProblem(items), found: { review_problems: problems(items) } };
+    return { failed, ticketWrong: passed ? null : ticketWrong, found: { review_problems: problems(items) } };
   }
   const failures = section('FAILED').map(item), automated = section('AUTOMATED')[0];
   const earlier = (line) => item(line).replace(/ \(passed in an earlier round\)$/, '');

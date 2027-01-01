@@ -34,7 +34,8 @@ Report only what must be fixed before this ticket is done:
 - **overbuilt**: code clearly beyond what the ticket needs: options nothing uses, an abstraction with a
   single use and no need for it, branches that can't run. Name what can go.
 - **ticket**: the ticket itself is wrong, so that no commit could meet it: two acceptance criteria
-  contradict each other, a criterion can't be met as written, or the ticket contradicts the parent spec.
+  contradict each other, a criterion can't be met as written, or no commit could satisfy both the
+  ticket and an applicable parent requirement. If only the diff violates the parent, report **spec**.
   Say what is wrong and why no code change can fix it. Use this only when no commit could meet the
   ticket; a problem that code can fix still goes to a fix round under one of the types above.
 
