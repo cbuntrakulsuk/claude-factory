@@ -308,6 +308,7 @@ async function work(at, answer, warning) {
           const files = leftovers(at);
           if (files.length) state.problems.push(`Uncommitted files of the step that was cut off are still in the worktree: ${files.join(', ')}`);
         } catch { /* there is no worktree */ }
+        end.problems = [...whatFailed(state), ...state.problems];
       } else {
         if (!(e instanceof Blocked)) log(e.stack);
         try { stashLeftovers(at, state, 'blocked', log); } catch { /* there is no worktree */ }
@@ -409,7 +410,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
     if (on !== at.branch) throw new Blocked(`${result.name} left the worktree on ${on || 'no branch'} instead of ${at.branch}`);
     if (now === from) return { why: 'ended without a commit', ask: 'You ended without committing. Finish and commit the ticket, then end with the final message.\n' };
     save({ commit: now });
-    return said && now.startsWith(said) ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`,
+    return said && now.startsWith(said) ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`, usable: true,
       ask: `Your final message's COMMIT line doesn't name this branch's last commit, ${now}. Commit anything of yours that isn't yet, then ` +
         'end with the whole final message again (SUMMARY / WHAT TO TEST / NOTES / COMMIT).\n' };
   };
@@ -496,7 +497,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
   for (let round = 1; ; round++) {
     const reviewName = `review-${round}`;
     const errors = [], failed = []; // steps that gave no result, and checks that failed
-    const found = { review_problems: [], test_failures: [] };
+    const found = {}; // what a check didn't get to stays as it was
     const check = async (one) => {
       try {
         const verdict = await readVerdict(state, save, settleSuite, await one());
@@ -513,6 +514,10 @@ async function takeThrough(at, settings, state, save, lock, log) {
       await Promise.all([check(() => review(round)), check(test)]);
     }
     stashLeftovers(at, state, 'checks', log);
+    if (tested && !found.test_failures) {
+      const since = ' (not tested again since)';
+      found.test_failures = state.test_failures.map((f) => (f.endsWith(since) ? f : f + since));
+    }
     save(found);
     if (state.suite === 'fail') failed.push('the test suite fails');
     const out = errors.find((e) => e.outOfUsage);
@@ -579,7 +584,9 @@ async function readVerdict(state, save, settleSuite, { name, summary, section })
   const failures = section('FAILED').map(item), automated = section('AUTOMATED')[0];
   const earlier = (line) => item(line).replace(/ \(passed in an earlier round\)$/, '');
   save({ needs_human: [...new Set([...state.needs_human, ...section('NEEDS HUMAN').map(item)])],
-    passed: [...new Set([...state.passed, ...section('PASSED').map(earlier)])], to_test: failures });
+    passed: [...new Set([...state.passed, ...section('PASSED').map(earlier)])],
+    // A failed test that doesn't say on what leaves everything to test again.
+    to_test: passed || failures.length ? failures : state.to_test });
   // The suite may have timed out after the last commit and finished this time. Otherwise it is settled
   // already: the checks commit nothing.
   if (summary.automated_exit_code !== null && !['pass', 'fail'].includes(state.suite)) await settleSuite(summary);
@@ -651,8 +658,9 @@ function spawnBash(args, options) {
 // counts as a failure.
 //   resume      the session it goes on in; fresh: its task when that session is gone
 //   from        implement and fix steps: the commit they began at
-//   unfinished  what is wrong with a result that ended well: null, or { why, ask }, with what to ask the
-//               same session. Without ask the step is run again
+//   unfinished  what is wrong with a result that ended well: null, or { why, ask, usable }, with what to
+//               ask the same session. Without ask the step is run again. usable: the result will do if
+//               it is no better the second time
 //   tries       2, or 1 to leave running it again to the caller
 async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinished = () => null, tries = 2, tried, ...rest }) {
   const { at, settings, state, save, name, log } = rest;
@@ -682,6 +690,10 @@ async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinis
     if (result.status === 'ok') {
       const wrong = unfinished(result);
       if (!wrong) return result;
+      if (wrong.usable && used >= tries) {
+        save({ problems: [...state.problems, `${name} ${wrong.why}, so the branch's last commit was taken.`] });
+        return result;
+      }
       ({ why, ask } = wrong);
     } else if (resume && result.lostSession) {
       log(`${name}: session ${resume} is gone, so it starts a fresh one`);

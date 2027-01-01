@@ -189,6 +189,22 @@ PASSED:
 answer 149-implementer <<< "$lib; if on sonnet && [ -n \"\$resumed\" ]; then FAKE_MODE=credit; else commits; fi"
 cp "$tmp/answers/104-reviewer.sh" "$tmp/answers/149-reviewer.sh"
 
+# 161: a simple ticket whose COMMIT line is never right. 162: a fix whose is never. 163: a failed test that
+# lists nothing. 164: sequential, and the review fails after the test did. 165: out of usage in the fix.
+wrong="answer=\${answer/COMMIT: */COMMIT: 0123456789}"
+answer 161-implementer <<< "$lib; if [ \"\$call\" = 1 ]; then commits; $wrong; else answer='COMMIT: 0123456789'; fi"
+answer 162-implementer <<< "$lib; if [ \"\$call\" -le 2 ]; then commits; fi; if [ \"\$call\" = 2 ]; then $wrong; elif [ \"\$call\" = 3 ]; then answer='COMMIT: 0123456789'; fi"
+cp "$tmp/answers/104-reviewer.sh" "$tmp/answers/162-reviewer.sh"
+answer 163-implementer <<< "$lib; if [ \"\$call\" = 1 ]; then commits; else commits 'Solo: press it -> it beeps'; fi"
+answer 163-tester <<< 'if [ "$call" = 1 ]; then answer="VERDICT: FAIL
+It never opened."; else answer="VERDICT: PASS"; fi'
+answer 164-reviewer <<< "if [ \"\$call\" = 1 ]; then answer='VERDICT: PASS'; else $bad_review; fi"
+answer 164-tester <<< 'answer="VERDICT: FAIL
+FAILED:
+- it closes: it stayed open"'
+answer 165-reviewer <<< "$bad_review"
+answer 165-implementer <<< "$lib; if [ -n \"\$resumed\" ]; then FAKE_MODE=credit; else commits; fi"
+
 suite='"test_command":"test ! -f suite-fails || { echo SomeTest: expected 1; exit 1; }"'
 run "{\"mode\":\"full\",$suite}" 101
 run '{"mode":"light","allow":{"implement":["Bash(mytool:*)"]}}' 102 104
@@ -199,12 +215,13 @@ run "{\"mode\":\"light\",$suite}" 111
 run '{"mode":"light"}' 112 113 114 115 116 117 118 119 120
 levels='"roles":{"implementer":{"simple":"haiku","complex":"opus"},"reviewer":{"simple":"haiku","complex":"opus"}}'
 labels='{"name":"factory:simple"}'
-run "{\"mode\":\"light\",$levels}" 121 122 124
+run "{\"mode\":\"light\",$levels}" 121 122 124 161
 run "{\"mode\":\"full\",$levels}" 123
 labels=""
 wait_all
-run '{"mode":"light"}' 131 132 142
-run '{"mode":"full"}' 133
+run '{"mode":"light"}' 131 132 142 162 165
+run '{"mode":"full"}' 133 163
+run '{"mode":"full","review_and_test":"sequential"}' 164
 run '{"mode":"full","roles":{"reviewer":"opus"}}' 148
 run '{"mode":"light","fallback":{"sonnet":"haiku"}}' 141 149
 run '{"mode":"light","fallback":{"sonnet":"haiku","haiku":"sonnet"}}' 143
@@ -287,6 +304,16 @@ expect "...with what it was to fix"      file_has "$(sed -n '/^## Problems left/
 expect "a failed step's commits are in the report" file_has "$(report 119)" "Commit: $(git -C "$main" rev-parse factory/119) on"
 expect "no worktree any more: blocked"   is "$(state 120 's.status')" blocked
 expect "...and the user's files are not stashed" file_has "$main/uncommitted.txt" mine
+
+expect "a COMMIT line that stays wrong: the work still counts" is "$(steps 161) $(state 161 's.status+" "+s.escalated')" \
+  'implement:ok implement:ok review-1:ok done false'
+expect "...the report says so"           file_has "$(report 161)" "so the branch's last commit was taken"
+expect "...a fix's too"                  is "$(steps 162) $(state 162 's.status')" 'implement:ok review-1:ok fix-1:ok fix-1:ok review-2:ok done'
+expect "a failed test that lists nothing: the whole list again" file_has "$(sent 163 tester 2)" 'it shows 163'
+expect "sequential: a failure not tested again is kept" file_has "$(sent 164 implementer 3)" 'it closes: it stayed open (not tested again since)'
+expect "...in the report too"            file_has "$(report 164)" 'it closes: it stayed open (not tested again since)'
+expect "out of usage in a fix: the problems are in the report" file_has \
+  "$(sed -n '/^## Problems left/,/^## What was/p' "$(report 165)" > "$tmp/left.txt"; echo "$tmp/left.txt")" 'a.js:1 still wrong'
 
 echo "A simple ticket moves to the complex engines"
 expect "implement failed twice: complex" is "$(state 121 's.steps.map(x=>x.step+":"+x.engine).join(" ")')" \
