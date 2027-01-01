@@ -18,7 +18,10 @@ function reportText(at, state) {
   const isDone = state.status === 'done' || isMerged, isOut = state.status === 'out_of_usage';
   const switched = state.engines_out.filter((o) => o.next).map((o) => `${o.engine} ran out of usage in ${o.step}; ${o.next} took over.`);
   const checks = state.tested ? state.needs_human : state.what_to_test;
-  const problems = [...state.problems];
+  // Keep the complete output path and every skipped copy even when the
+  // setup command has already filled the eight-line problem summary.
+  const preparation = state.problems.filter(p => /^(worktree_copy:|Full worktree setup output:)/.test(p));
+  const problems = state.problems.filter(p => !preparation.includes(p));
   if (isDone && !/^(pass|not run \(no test command\))$/.test(state.suite)) problems.push(`The test suite: ${state.suite}`);
   if (state.suite === 'pass' && state.suite_old_failures.length) {
     problems.push(`The test suite still fails, as before this ticket: ${state.suite_old_failures.join('; ')}`);
@@ -39,7 +42,8 @@ function reportText(at, state) {
     ...(isDone && !state.tested ? ['Reviewed, but nobody has tried it out yet.'] : []),
     ...(!isDone ? ['None until it is finished.'] : checks.length ? list(checks, 7) : ['None.']), '',
     '## Problems left', '',
-    ...(problems.length ? list(problems, 8) : ['None.']), '',
+    ...preparation.map(p => `- ${p.replace(/[\r\n]/g, ' ')}`),
+    ...(problems.length ? list(problems, 8) : preparation.length ? [] : ['None.']), '',
     ...(!isDone && state.tried.length ? ['## What was tried', '', ...list(state.tried, 6), ''] : []),
     `Worktree: ${state.worktree}${isMerged ? ' (removed after the merge; the branch is kept)' : ''}`,
     `Details: ${slashes(at.folder)}/`, ''].join('\n');

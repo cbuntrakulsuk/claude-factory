@@ -11,9 +11,10 @@ const WINDOWS = process.platform === 'win32';
 const slashes = (p) => p.replace(/\\/g, '/');
 const plugin = path.resolve(__dirname, '..');
 
-function run(command, args, options = {}) {
+function run(command, args, { raw = false, ...options } = {}) {
   const r = spawnSync(command, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26, ...options });
-  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.error ? r.error.message : r.stderr || '').trim() };
+  const out = r.stdout || '';
+  return { ok: r.status === 0, out: raw ? out : out.trim(), err: (r.error ? r.error.message : r.stderr || '').trim() };
 }
 const git = (folder, ...args) => run('git', ['-C', folder, ...args]);
 function gitOrFail(folder, ...args) {
@@ -199,7 +200,15 @@ function stashLeftovers(at, state, who, log) {
 // The worker can commit before it returns a result. Only a completed review releases that commit.
 function needsMergeReview(at, merge) {
   if (!merge || !['checking', 'blocked', 'out_of_usage'].includes(merge.status)) return false;
-  if (merge.review_pending || merge.fix_pending) return true;
+  if (merge.review_pending) return true;
+  if (merge.fix_pending) {
+    // An interrupted initial resolution may have been aborted by mergeTicket.
+    // Let it bring the work branch back in before asking for a resolution.
+    if (merge.kind === 'conflict' && merge.fix_base === gitOrFail(at.worktree, 'rev-parse', 'HEAD')) {
+      return git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok;
+    }
+    return true;
+  }
   const base = merge.attempt_from || merge.fix_base;
   return !!(base && gitOrFail(at.worktree, 'rev-parse', 'HEAD') !== base);
 }

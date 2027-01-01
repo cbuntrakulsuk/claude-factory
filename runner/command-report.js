@@ -4,7 +4,7 @@ const path = require('path');
 const { places, gitOrFail, readText, readJson, ignoredFolder, findBash, spawnBash, slashes, leftovers } = require('./common.js');
 const { writeWhole } = require('./process-lock.js');
 const { removeWorktree } = require('./merge-ticket.js');
-const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
+const { claimPort, portEnv, copyIgnored, runWorktreeSetup, setupResult } = require('./worktree-prep.js');
 
 async function docs(s, c, rows, settings) {
   const merged = rows.filter(r => r.t.state === 'merged');
@@ -30,12 +30,27 @@ async function docs(s, c, rows, settings) {
     const task = path.join(at.folder, 'docs.task.md');
     const summary = path.join(at.folder, 'docs.summary.json');
     if (!fs.existsSync(summary)) {
-      copyIgnored({ main: s.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log: s.log });
-      try {
-        await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log: s.log, env: portEnv(port) });
-      } catch (e) {
-        if (e.problems) state.problems.push(...e.problems);
-        throw e;
+      if (!c.docs_prepared) {
+        try {
+          if (c.docs_setup_started) {
+            // Setup may have completed after the scheduler stopped. Never
+            // repeat a command whose side effects are unknown.
+            setupResult(at.folder, 'unknown', s.log, settings);
+          } else {
+            copyIgnored({ main: s.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log: s.log });
+            if (settings.worktree_setup) {
+              c.docs_setup_started = true;
+              s.save();
+              await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings,
+                log: s.log, lock: s.lock, env: portEnv(port) });
+            }
+          }
+          c.docs_prepared = true;
+          s.save();
+        } catch (e) {
+          if (e.problems) state.problems.push(...e.problems);
+          throw e;
+        }
       }
       const context = merged.map(({ t, state }) => [ '#' + t.ticket + ' ' + t.title + ' ' + t.commit,
         ...(state.summary || []), ...(state.notes || [])].join('\n')).join('\n\n');

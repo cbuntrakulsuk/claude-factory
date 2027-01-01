@@ -191,7 +191,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. `timeout_minutes.setup` (default `15`) is how long `worktree_setup` may run. |
 | `test_command` | `null` | The project's automated test command. When set, the runner runs it once after each implement or fix step that commits, and before each test step, reusing the result at the same commit. Workers never run the full suite themselves: implementers run only the tests for what they changed, and new failures (compared with the suite at the step's starting commit, or the known failures in project.md) go to a fix round. |
 | `worktree_setup` | `null` | A command run once in each new ticket worktree before the implement step, such as `"npm ci"`. If it fails or runs longer than `timeout_minutes.setup`, the ticket is blocked with its output. |
-| `worktree_copy` | `[]` | Git-ignored files and folders copied from the main folder into each new worktree, as paths relative to the repository root; globs such as `"assets/music/*.ogg"` work, e.g. `[".env", "assets/music/*.ogg"]`. They are never committed. A missing path is named in the report. |
+| `worktree_copy` | `[]` | Files and folders relative to the repository root, e.g. `[".env", "assets/music/*.ogg"]`. Only regular files ignored by Git in both checkouts are copied. Links, Git pathspec magic and Factory's runs and worktrees folders are excluded. Missing paths appear in the report. |
 | `max_parallel_tickets` | `2` | Most tickets that may run at once. Set `1` for a project that can't run twice at once, such as a heavy Unity project. The scheduler still runs one ticket at a time for now. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
@@ -254,6 +254,16 @@ Before the implement step in each new worktree, the runner copies the git-ignore
 named in the report, and a setup command that fails or runs too long blocks the ticket with its output.
 Each live worktree gets its own `FACTORY_PORT` (from 4100), passed to every step and test suite that runs
 in it, so two dev servers don't collide.
+
+Git normally leaves copied files out of commits. Keep their ignore rules in place and avoid
+force-adding them. Docs uses the same preparation. If the scheduler stops during Docs setup,
+it checks the saved setup result on restart. If completion is uncertain, it reports the interruption
+instead of repeating a command that may already have changed the worktree.
+
+Suite results in `.factory/runs/suite/` are shared by commit across worktrees. This assumes the
+same tests and expected results regardless of port or local environment. If the command, dependencies
+or environment change without a new commit, clear the affected cached results while the runners
+are idle. Worktree setup never uses this cache.
 
 It handles failures as `/factory:run` does, without asking anyone:
 

@@ -398,7 +398,9 @@ async function mergeFix(at, kind, given, answer) {
     }
     const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
     const resumed = needsMergeReview(at, last);
-    const fixMoved = last.fix_pending
+    // A blocked retry may have made no commit of its own while an earlier
+    // rejected resolution is still on the branch. Review the whole repair.
+    const fixMoved = last.fix_pending && last.status !== 'blocked'
       ? !!last.attempt_from && head() !== last.attempt_from
       : !!last.fix_base && head() !== last.fix_base;
     const resumeReview = resumed && !!(last.review_pending || fixMoved);
@@ -609,7 +611,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
   log(`port ${port}`);
   copyIgnored({ main: at.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log });
   save({});
-  await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log, env: portEnv(port) });
+  await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log, lock, env: portEnv(port) });
 
   const suite = settings.test_command;
   const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });

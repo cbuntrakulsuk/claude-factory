@@ -48,6 +48,7 @@ printf '*.local\nsetup.marker\ncopied.ogg\nlocal-assets/\n' > "$main/.gitignore"
 git_main add -A; git_main commit -qm one
 
 cat > "$tmp/answers/implementer.sh" <<'S'
+case "$ticket" in docs-*) cat .env.local > "$FAKE_OUT/$ticket-copied.txt" ;; esac
 printf '%s\n' "$FACTORY_PORT" > "$FAKE_OUT/$ticket-implement-port.txt"
 echo "$ticket" > "work-$ticket.txt"; git add "work-$ticket.txt"; git commit -qm "Work (#$ticket)"
 answer="SUMMARY: Ticket $ticket works.
@@ -85,7 +86,7 @@ expect "setup ran before implement"      file_has "$tmp/out/seen.marker" ready
 echo "worktree_setup fails: the ticket is blocked with its output"
 ticket 2
 cat > "$main/.factory/config.json" <<'JSON'
-{"mode":"light","max_fix_rounds":0,"worktree_setup":"echo 'npm ERR! cannot install local-dev' >&2; exit 3"}
+{"mode":"light","max_fix_rounds":0,"worktree_copy":["missing-setup.local"],"worktree_setup":"echo {1..10} | tr ' ' '\\n'; echo 'npm ERR! cannot install local-dev' >&2; exit 3"}
 JSON
 start 2
 expect "starts"                          has "$out" '"ok":true'
@@ -93,6 +94,8 @@ wait_done 2
 expect "blocked"                         is "$(state 2 's.status')" blocked
 expect "says the setup failed"           is "$(state 2 's.reason')" 'worktree setup failed (exit code 3)'
 expect "report has the output"           file_has "$runs/2/report.md" 'npm ERR! cannot install local-dev'
+expect "report keeps the output path"    file_has "$runs/2/report.md" 'worktree-setup.automated.txt'
+expect "report keeps missing file"       file_has "$runs/2/report.md" 'missing-setup.local'
 expect "implement never ran"             [ ! -e "$tmp/out/2-implementer.stdin.txt" ]
 expect "the worktree is kept"            [ -d "$main/.factory/worktrees/2" ]
 
@@ -112,6 +115,17 @@ expect "it did not wait 90 seconds"      [ $((SECONDS - t0)) -lt 60 ]
 
 echo "worktree_copy copies git-ignored files in, not into a commit, and names missing ones"
 printf 'SECRET=alpha\n' > "$main/.env.local"
+printf 'private\n' > "$main/unlisted.local"
+printf 'leading\n' > "$main/ space.local"
+printf 'glob\n' > "$main/glob-one.local"
+printf 'ignored only in main\n' > "$main/main-only.txt"
+printf 'main-only.txt\n' >> "$main/.gitignore"
+node -e 'const fs=require("fs"),p=require("path"),m=process.argv[1];
+  try {
+    for (const [name,target] of [["external", "../outside"], ["internal", ".env.local"], ["dangling", "missing"]])
+      fs.symlinkSync(target,p.join(m,name+".local"));
+  } catch(e) { if (e.code!=="EPERM") throw e; }' "$main"
+printf 'outside\n' > "$tmp/outside"
 printf 'sound\n' > "$main/copied.ogg"
 mkdir -p "$main/local-assets/sub"
 printf 'a\n' > "$main/local-assets/a.txt"; printf 'b\n' > "$main/local-assets/sub/b.txt"
@@ -125,7 +139,7 @@ answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
 S
 cat > "$main/.factory/config.json" <<'JSON'
-{"mode":"light","max_fix_rounds":0,"worktree_copy":[".env.local","copied.ogg","local-assets","missing.secret","not-ignored.txt"]}
+{"mode":"light","max_fix_rounds":0,"worktree_copy":[".env.local","copied.ogg","local-assets","missing.secret","not-ignored.txt"," space.local","glob-*.local",":!bogus","main-only.txt","external.local","internal.local","dangling.local","../outside",".factory/runs"]}
 JSON
 start 4
 expect "starts"                          has "$out" '"ok":true'
@@ -140,6 +154,21 @@ expect "copied files are not committed"  is "$(printf '%s\n' "$committed" | grep
 expect "the worktree stays clean"        is "$(git -C "$main/.factory/worktrees/4" status --porcelain --untracked-files=all)" ""
 expect "a missing file is named in the report" file_has "$runs/4/report.md" 'missing.secret'
 expect "a non-ignored file is named too" file_has "$runs/4/report.md" 'not-ignored.txt'
+tree="$main/.factory/worktrees/4"
+expect "leading whitespace survives" file_has "$tree/ space.local" leading
+expect "glob matches" file_has "$tree/glob-one.local" glob
+expect "pathspec magic rejected" file_has "$runs/4/report.md" ':!bogus is not a supported path'
+expect "unrelated ignored files stay out" [ ! -e "$tree/unlisted.local" ]
+expect "runtime files stay out" [ ! -e "$tree/.factory/runs" ]
+expect "worktree ignore rules checked" file_has "$runs/4/report.md" 'main-only.txt is not git-ignored in the worktree'
+expect "parent path rejected" file_has "$runs/4/report.md" '../outside must be a relative path'
+for link in external internal dangling; do
+  if [ -L "$main/$link.local" ]; then
+    expect "$link link rejected" file_has "$runs/4/report.md" "$link.local is missing, linked"
+    expect "$link target not copied" [ ! -e "$tree/$link.local" ]
+  fi
+done
+git_main restore .gitignore
 
 echo "Every step and suite in a worktree gets the same FACTORY_PORT"
 ticket 5
@@ -170,10 +199,11 @@ echo "$ticket" > "work-$ticket.txt"; git add "work-$ticket.txt"; git commit -qm 
 answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
 S
-start 6
-expect "ticket 6 starts"                 has "$out" '"ok":true'
-wait_until [ -f "$tmp/out/6-implement-port.txt" ]
+(cd "$main" && node "$runner" start 6) > "$tmp/start6.txt" 2>"$tmp/stderr6.txt" < /dev/null &
+pid6=$!
 start 7
+wait "$pid6"
+expect "ticket 6 starts"                 file_has "$tmp/start6.txt" '"ok":true'
 expect "ticket 7 starts beside it"       has "$out" '"ok":true'
 wait_done 7
 port7=$(state 7 's.port')
@@ -208,8 +238,11 @@ expect "the merge suite ran, not reused" is "$(get "$runs/8/merge-1.summary.json
 expect "the merge suite ran in its worktree" file_has "$runs/8/merge-1.automated.txt" "merge-suite-port=$(state 8 's.port')"
 for _ in $(seq 1 200); do docsdir=$(ls "$runs" 2>/dev/null | grep '^docs-' | head -n 1); [ -n "$docsdir" ] && ls "$runs/commands/"*/report.md >/dev/null 2>&1 && break; sleep 0.2; done
 expect "the docs worktree was prepared too" is "$(wc -l < "$tmp/out/prep8.txt" 2>/dev/null | tr -d ' ')" 2
+expect "docs received the copied file" file_has "$tmp/out/$docsdir-copied.txt" 'SECRET=alpha'
 expect "the docs worker got its worktree's port" file_has "$tmp/out/$docsdir-implement-port.txt" "$(get "$runs/$docsdir/state.json" 's.port')"
 expect "docs did not commit the copied file" is "$(git_main ls-tree -r --name-only work | grep -F .env.local || true)" ""
+
+expect "Docs recovers completed setup without replaying it" node "$here/docs-prep-recovery.js" "$main"
 
 echo "Backslashes in worktree_setup are kept as written"
 ticket 9
@@ -221,6 +254,17 @@ expect "starts"                          has "$out" '"ok":true'
 wait_done 9
 expect "the ticket is done"              is "$(state 9 's.status')" done
 expect "the command kept its backslash"  is "$(cat "$tmp/out/backslash.txt" 2>/dev/null)" 'a\b'
+
+echo "A damaged port registry cannot release a live port"
+ticket 11
+cp "$runs/ports.json" "$tmp/ports.saved"
+printf 'junk' > "$runs/ports.json"
+start 11
+wait_done 11
+expect "bad registry blocks" is "$(state 11 's.status')" blocked
+expect "registry named" has "$(state 11 's.reason')" 'ports.json'
+expect "bad registry preserved" is "$(cat "$runs/ports.json")" junk
+cp "$tmp/ports.saved" "$runs/ports.json"
 
 echo "A ports lock that isn't readable blocks with a clear reason"
 ticket 10

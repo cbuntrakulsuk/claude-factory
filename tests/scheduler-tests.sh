@@ -446,6 +446,44 @@ S
   expect "a cut-off review runs before merging" is "$(grep -c '^90 reviewer$' "$tmp/out/calls.txt")" "$((reviews+1))"
   expect "the reviewed result is merged" is "$(ticket 90 't.state') $(git_main show work:90.txt | tr '\n' ' ')" 'merged work ticket '
 
+  echo "A first conflict fix interrupted before commit gets its merge back"
+  issue 97 98
+  cat > "$tmp/answers/97-implementer.sh" <<'S'
+file="$ticket.txt"
+if [ "$call" = 1 ]; then
+  echo ticket > "$file"; git commit -qam ticket
+  echo work > "$FAKE_MAIN/$file"; git -C "$FAKE_MAIN" commit -qam work
+elif [ "$ticket" = 97 ]; then
+  if [ "$call" = 2 ]; then FAKE_MODE=credit
+  else printf 'work\nticket\n' > "$file"; git add "$file"; git commit -q --no-edit; fi
+elif [ "$call" = 2 ]; then
+  echo ticket > "$file"; git add "$file"; git commit -qm rejected
+fi
+answer="SUMMARY: Work.
+COMMIT: $(git rev-parse HEAD)"
+S
+  cp "$tmp/answers/97-implementer.sh" "$tmp/answers/98-implementer.sh"
+  new_file 97.txt base
+  ask queue 97; wait_until idle
+  expect "interrupted without a commit" is "$(ticket 97 't.state')" out_of_usage
+  ask resume; wait_until idle
+  expect "resume recreates the conflict" file_has "$runs/97/fix-merge-1.task.md" "merge is in progress"
+  expect "resolution merged" is "$(ticket 97 't.state') $(git_main show work:97.txt | tr '\n' ' ')" 'merged work ticket '
+
+  echo "A retry without a commit cannot release a rejected resolution"
+  new_file 98.txt base
+  cat > "$tmp/answers/98-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then answer="VERDICT: PASS"
+else answer="VERDICT: FAIL
+PROBLEMS:
+- work side dropped"; fi
+S
+  ask queue 98; wait_until idle
+  expect "retry made no commit" is "$(get "$runs/98/state.json" 's.merge.status+" "+s.merge.fix_pending+" "+s.merge.attempt')" 'blocked true 2'
+  ask queue 98; wait_until idle
+  expect "requeue reviews the original resolution" file_has "$runs/98/review-merge-0.task.md" 'git diff MERGE^2 HEAD'
+  expect "rejected resolution stays off work" is "$(ticket 98 't.state') $(git_main show work:98.txt)" 'blocked work'
+
   echo "A failing conflict fix requires the current work baseline"
   new_file 91.txt base
   judge '\"NewTest\"' '' 91
