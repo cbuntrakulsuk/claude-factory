@@ -306,13 +306,14 @@ on_windows=false
 if [ -r "/proc/$$/winpid" ]; then on_windows=true; fi
 child_pid="" starting=false stop_code="" job_stdin="" job_stdout="" job_timeout=30
 
-# processes: one line for each: id, parent, group, state, start time. Not used on Windows.
+# processes: one line for each: id, parent, group, state, start time (without colons). Not used on Windows.
 processes() {
   if [ -r /proc/self/stat ]; then
     # ps on Linux works out start times from the clock, and can be a second off from call to call.
     cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\([0-9]*\) (.*) /\1 /p' | awk '{ print $1, $3, $4, $2, $21 }'
   else
-    LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o stat= -o lstart= | awk '{ print $1, $2, $3, $4, $5 $6 $7 $8 $9 }'
+    LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o stat= -o lstart= | awk '{
+      start = $5 $6 $7 $8 $9; gsub(/:/, "", start); print $1, $2, $3, $4, start }'
   fi
 }
 # process_of <pid>: its parent and start time, "none" if it isn't running, nothing if that can't be told.
@@ -366,8 +367,7 @@ end_child() {
     wait "$child_pid" 2>/dev/null
     rm -f "$run_dir/$step.command.sh" "$run_dir/$step.job.txt"
   else
-    # Ours for certain while this script is its parent. Its start time is read now and not when it was
-    # started, because macOS can change it when a process becomes another program.
+    # Ours for certain while this script is its parent.
     for _ in 1 2 3; do
       found=$(process_of "$child_pid")
       [ -z "$found" ] || break

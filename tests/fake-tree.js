@@ -1,7 +1,7 @@
 // fake-tree.js: stands in for something a worker started, for the tests that end a step early.
 // Usage: node fake-tree.js [--again] <file> [<command> [<argument>...]]
 // Adds a dot to <file> five times a second, so a test can see whether it still runs, and starts the
-// command, if any; with --again, 40 times, one every 300 ms. It ends by itself after 60 s, so a failing
+// command, if any; with --again, 40 times, one every 300 ms. It ends by itself after 3 minutes, so a failing
 // test leaves nothing behind for long.
 'use strict';
 const fs = require('fs');
@@ -15,4 +15,4 @@ const start = () => {
 start();
 setInterval(start, 300);
 setInterval(() => fs.appendFileSync(file, '.'), 200);
-setTimeout(() => process.exit(), 60000);
+setTimeout(() => process.exit(), 180000);

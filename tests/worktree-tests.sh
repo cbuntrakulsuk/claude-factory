@@ -121,6 +121,7 @@ wait_for() { local i=0; while [ ! -s "$1" ] && [ "$i" -lt 100 ]; do sleep 0.2; i
 beats="beat-worker beat-child beat-script beat-native beat-nested"
 commit "$tree" "no suite result here yet"
 runner_pids=()
+cases_started=$SECONDS
 start_case() { # start_case <name> <arguments...>: its files go to $tmp/<name>/; adds to runner_pids
   local name=$1; shift
   mkdir -p "$tmp/$name"
@@ -133,7 +134,7 @@ FAKE_MODE=tree start_case kill --step fix-12 --role fix --engine sonnet
 FAKE_MODE=tree start_case timeout --step fix-13 --role fix --engine sonnet --timeout 12s
 start_case suite --step test-11 --role test --engine sonnet \
   --pretest "node '$here/fake-tree.js' '$tmp/suite/beat-child' &
-    for _ in \$(seq 1 300); do printf . >> '$tmp/suite/beat-worker'; sleep 0.2; done"
+    for _ in \$(seq 1 900); do printf . >> '$tmp/suite/beat-worker'; sleep 0.2; done"
 # A copy of the runner that waits 3 s between starting the worker and knowing its id, to end it there.
 mkdir -p "$tmp/slow"
 cp -R "$here/../runner" "$here/../roles" "$here/../engines" "$tmp/slow/"
@@ -185,6 +186,8 @@ wait "${runner_pids[0]}"; rc=$?
 wait
 } 2>/dev/null
 expect "a stopped runner exits 143"      is "$rc" 143
+# Everything here would end by itself after 3 minutes.
+expect "all ended long before they would" [ $((SECONDS - cases_started)) -lt 120 ]
 sleep 8
 sizes() { local f; for f in "$tmp"/*/beat-*; do printf '%s=%s\n' "${f#"$tmp"/}" "$(size "$f")"; done; }
 before=$(sizes); sleep 2; after=$(sizes)
