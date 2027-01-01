@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scheduler.js and merge-ticket.js. run-tests.sh runs this too; on its own:
-# bash tests/scheduler-tests.sh [queue|recover|merge|branch|block]. Without a part, all run side by side, each in a
+# bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files]. Without a part, all run side by side, each in a
 # project of its own. No model calls (see fake-claude.sh) and no GitHub (see fake-gh.js).
 
 set -uo pipefail
@@ -8,9 +8,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
 if [ -z "$part" ]; then
   mkdir -p "$here/.tmp-scheduler"
-  for p in queue recover merge branch block; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-scheduler/$p.txt" 2>&1 & pids="${pids-} $!"; done
+  for p in queue recover merge branch block usage files; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-scheduler/$p.txt" 2>&1 & pids="${pids-} $!"; done
   rc=0; for pid in $pids; do wait "$pid" || rc=1; done
-  for p in queue recover merge branch block; do cat "$here/.tmp-scheduler/$p.txt"; done
+  for p in queue recover merge branch block usage files; do cat "$here/.tmp-scheduler/$p.txt"; done
   exit "$rc"
 fi
 scheduler="$here/../runner/scheduler.js"
@@ -49,6 +49,8 @@ settings() { printf '{"mode":"light","max_fix_rounds":0,"test_command":%s}\n' "$
 issue() { local n; for n in "$@"; do printf '{"number":%s,"title":"Ticket %s","body":"Do the thing.","labels":[]}\n' "$n" "$n" > "$tmp/gh/$n.json"; done; }
 # before_work <ticket>: what its implementer does first, from stdin
 before_work() { { cat; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/$1-implementer.sh"; }
+# judge <new> <old> <ticket>: what the runner finds in a failing suite
+judge() { printf 'structured="{\\"new_failures\\":[%s],\\"old_failures\\":[%s],\\"reason\\":\\"compared\\"}"\n' "$1" "$2" > "$tmp/answers/$3-judge-failures.sh"; }
 # Waits for a file named <ticket>.go.
 # shellcheck disable=SC2016
 hold='i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 450 ]; do sleep 0.2; i=$((i + 1)); done'
@@ -159,7 +161,8 @@ if [ "$part" = recover ]; then
 fi
 
 # ---------------------------------------------------------------------------------------------
-issue 51 52 53 54 55 56
+issue 51 52 53 54 55 56 61 62 63 71 72 73
+commit_main() { git_main commit -q -m "$1"; }
 tip() { git_main rev-parse work; }
 
 if [ "$part" = merge ]; then
@@ -228,6 +231,63 @@ expect "...and is made up for later"     [ ! -e "$tree53" ]
 finish
 fi
 
+if [ "$part" = usage ]; then
+  echo "An engine that runs out of usage"
+  before_work 61 <<'S'
+echo OldTest > "$FAKE_MAIN/fails.txt"; git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qm 'a test fails'
+S
+  printf 'FAKE_MODE=credit\n' > "$tmp/answers/61-judge-failures.sh"
+  ask queue 61 62; wait_until idle
+  expect "the ticket ends as out of usage" is "$(ticket 61 't.state')" out_of_usage
+  expect "no other is started"           is "$(ticket 62 't.state+" "+t.waits_for.tickets')" 'waiting 61'
+  judge '' '\"OldTest\"' 61; judge '' '\"OldTest\"' 62
+  # Someone's check-merge still runs when the scheduler comes back.
+  node -e 'setTimeout(() => {}, 6000)' & other=$!
+  other_pid=$other; if $on_windows; then other_pid=$(cat "/proc/$other/winpid"); fi
+  printf '{"pid":%s,"started":"%s","steps":[]}\n' "$other_pid" "$(start_of "$other_pid")" > "$runs/61/runner.lock"
+  ask resume; wait_until idle
+  expect "resume goes on with both, once the live runner is done" is "$(ticket 61 't.state') $(ticket 62 't.state')" 'merged merged'
+  expect "...without implementing again" is "$(grep -c '^61 implementer' "$tmp/out/calls.txt")" 1
+
+  echo "A runner's lock that is damaged"
+  printf '%s\n' "$hold" | before_work 63
+  ask queue 63; wait_until on 63 "running implement"
+  # The runner writes its lock once more when it knows when its step started.
+  settled() { [ "$(get "$runs/63/runner.lock" '!!(s.steps[0]&&s.steps[0].started)')" = true ]; }; wait_until settled
+  printf 'junk' > "$runs/63/runner.lock"
+  expect "the ticket is blocked, not waited for" wait_until on 63 "blocked null"
+  expect "...saying how to clear it"     has "$(ticket 63 't.reason+t.how_to_clear.join()')" 'delete that file'
+  touch "$tmp/answers/63.go"; ended() { [ ! -e "$runs/63/runner.lock" ]; }; wait_until ended; wait_until idle
+  finish
+fi
+
+if [ "$part" = files ]; then
+  echo "A submodule in the worktree, and a report that can't be written"
+  git init -q "$tmp/lib"; git -C "$tmp/lib" -c user.name=t -c user.email=t@t commit -q --allow-empty -m lib
+  git_main -c protocol.file.allow=always submodule --quiet add "$tmp/lib" lib; commit_main 'a submodule'
+  before_work 71 <<< 'git -c protocol.file.allow=always submodule --quiet update --init 2>&1'
+  before_work 72 <<< 'git -c protocol.file.allow=always submodule --quiet update --init 2>&1; git -C lib -c user.name=t -c user.email=t@t commit -q --allow-empty -m new; git add lib'
+  # Once 71 is merged into, its report.md can't be replaced.
+  printf '%s\n' 'rm "$FAKE_MAIN/.factory/runs/71/report.md"; mkdir "$FAKE_MAIN/.factory/runs/71/report.md"' > "$tmp/answers/once.sh"
+  { echo 'echo a > "$FAKE_MAIN/a.txt"; git -C "$FAKE_MAIN" add a.txt; git -C "$FAKE_MAIN" commit -qm a'; cat "$tmp/answers/71-implementer.sh"; } > "$tmp/answers/x"; mv "$tmp/answers/x" "$tmp/answers/71-implementer.sh"
+  ask queue 71 72; wait_until idle
+  expect "merged, whatever became of the report" is "$([ -f "$tmp/answers/once.done" ] && ticket 71 't.state')" merged
+  expect "its worktree is removed"       [ ! -e "$main/.factory/worktrees/71" ]
+  expect "one with a commit only its submodule has is kept" is "$(ticket 72 't.state') $(git -C "$main/.factory/worktrees/72/lib" log -1 --format=%s)" 'merged new'
+  if $on_windows; then
+    echo "A file that another program holds"
+    echo one > "$main/zz-held.txt"; git_main add zz-held.txt; commit_main held
+    before_work 73 <<< 'echo two > aa-new.txt; echo two > shared.txt; echo two > zz-held.txt; git add aa-new.txt shared.txt zz-held.txt'
+    powershell.exe -NoProfile -Command "\$h = [IO.File]::Open('$main/zz-held.txt', 'Open', 'Read', 'Read'); Set-Content '$tmp/held' x; Start-Sleep 60" & holder=$!
+    wait_until [ -f "$tmp/held" ]
+    ask queue 73; wait_until idle
+    ticket 73 't.state+" "+JSON.stringify(t.waits_for)'; git_main status --porcelain
+    expect "git's own half-done update isn't called the user's" has "$(ticket 73 't.state+" "+t.waits_for.why')" 'merging git could only partly update'
+    { kill -KILL "$holder"; wait "$holder"; } 2>/dev/null
+  fi
+  finish
+fi
+
 echo "A conflict, and a suite that fails after the merge"
 before_work 54 <<'S'
 echo ticket > shared.txt; git add shared.txt
@@ -242,11 +302,17 @@ expect "...and its report says so"       file_has "$runs/54/report.md" 'Blocked:
 before_work 55 <<'S'
 echo OldTest > "$FAKE_MAIN/fails.txt"; git -C "$FAKE_MAIN" add fails.txt; git -C "$FAKE_MAIN" commit -qm 'a test fails'
 S
-judge() { printf 'structured="{\\"new_failures\\":[%s],\\"old_failures\\":[%s],\\"reason\\":\\"compared\\"}"\n' "$1" "$2" > "$tmp/answers/$3-judge-failures.sh"; }
 judge '\"NewTest\"' '' 55; judge '' '\"OldTest\"' 56
 ask queue 55 56; wait_until idle
 expect "a new failure blocks"            is "$(ticket 55 't.state+": "+t.reason+" "+t.problems')" 'blocked: the test suite fails after merging work into factory/55 NewTest'
 expect "only old ones: it is merged"     is "$(ticket 56 't.state')" merged
 expect "...and the report says so"       file_has "$runs/56/report.md" 'The test suite still fails on it, but with nothing new.'
 expect "only the second one got there"   is "$(git_main log -3 --format=%s work | tr '\n' ' ')" 'Work (#56) a test fails main changes it too '
+expect "the baseline is the work branch" file_has "$tmp/out/56-judge-failures.stdin.txt" "suite at $(git_main rev-parse work~1)"
+# The user resolves the conflict, and queues the ticket again.
+tree54="$main/.factory/worktrees/54"; judge '' '\"OldTest\"' 54
+git -C "$tree54" merge -q work > /dev/null 2>&1; git -C "$tree54" checkout -q --ours shared.txt
+git -C "$tree54" add shared.txt; git -C "$tree54" commit -qm resolved
+ask queue 54; wait_until idle
+expect "a finished ticket queued again is only merged" is "$(ticket 54 't.state') $(git_main show work:shared.txt) $(grep -c 'starting a runner for #54' "$runs/scheduler.log")" 'merged ticket 1'
 finish

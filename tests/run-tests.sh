@@ -16,8 +16,10 @@ chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
 # These have their own scratch folders, so they run beside the tests here. Their output is at the end.
-bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1 &
-worktree_pid=$!
+# The scheduler's start many at once, so they wait for the worktree tests, which check how fast things end.
+{ bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1; echo "$?" > "$tmp/worktree-rc.txt"
+  bash "$here/scheduler-tests.sh" > "$tmp/scheduler-tests.txt" 2>&1; } &
+scheduler_pid=$!
 bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
 ticket_pid=$!
 bash "$here/judgment-tests.sh" > "$tmp/judgment-tests.txt" 2>&1 &
@@ -26,8 +28,6 @@ bash "$here/recovery-tests.sh" > "$tmp/recovery-tests.txt" 2>&1 &
 recovery_pid=$!
 bash "$here/merge-tests.sh" > "$tmp/merge-tests.txt" 2>&1 &
 merge_pid=$!
-bash "$here/scheduler-tests.sh" > "$tmp/scheduler-tests.txt" 2>&1 &
-scheduler_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -497,7 +497,8 @@ out=$(g arm --idle 1h --grace 3s); out=$(g now); sleep 1; out=$(g cancel); sleep
 expect "cancel during the grace period"  [ ! -f "$gruns/shut.txt" ]
 expect "state says cancelled"            has "$(gstate)" 'cancelled|'
 
-wait "$worktree_pid"; rc=$?
+wait "$scheduler_pid"; scheduler_rc=$?
+rc=$(cat "$tmp/worktree-rc.txt")
 printf '\n'
 cat "$tmp/worktree-tests.txt"
 printf '\n'
@@ -532,7 +533,7 @@ printf '\n'
 out=$(tail -n 1 "$tmp/merge-tests.txt")
 expect "the merge tests all pass"        is "$rc" 0
 
-wait "$scheduler_pid"; rc=$?
+rc=$scheduler_rc
 printf '\n'
 cat "$tmp/scheduler-tests.txt"
 printf '\n'

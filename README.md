@@ -277,7 +277,9 @@ it yet.
   when you have another branch checked out. If it moved meanwhile, the merge starts over. Without a
   `test_command` the ticket is merged without a suite run, and its report says so. Nothing is pushed.
 - **A failing suite** goes to the ticket's runner, which says whether any failure is new. A new one, or a
-  conflict, blocks the ticket and leaves the work branch as it was.
+  conflict, blocks the ticket and leaves the work branch as it was. If you fix it in the ticket's worktree and
+  commit, `queue` that ticket again: only its merge is done again.
+- **Out of usage**, with no `fallback` left: no other ticket is started. `scheduler.js resume` goes on.
 - **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
   Commit or move them, then run `scheduler.js resume`.
 - **The board**, `.factory/runs/status/board.json`, lists every ticket with its command, state (`waiting`,

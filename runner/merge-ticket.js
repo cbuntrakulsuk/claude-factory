@@ -28,22 +28,25 @@ function gitAsync(folder, ...args) {
   });
 }
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const branchOf = (folder) => git(folder, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+const dirty = (folder) => git(folder, 'status', '--porcelain', '--untracked-files=all', '-z').out.split('\0').map((l) => l.replace(/^.{1,2} /, ''));
 const tip = (main, branch) => git(main, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`).out;
 
 // mergeTicket: resolves to { commit, suite, old_failures } once the work branch has the ticket, with suite
 // passed, old failures, none (no test command) or null (it was merged before, by a scheduler that ended just
 // then). Throws Blocked, InTheWay, or what runSuite and judge throw.
 //   runSuite   null without a test command; else runs it in the worktree: { step, code, commit }
+//   comparable (work commit, commit) => whether the judge needs no suite result of the work commit, or has it
 //   judge      (step, work commit) => { failures, old_failures }, when the suite fails
 //   progress   (text), the step it is at
 //   state      its problems get what the user should read
-async function mergeTicket({ at, workBranch, runSuite, judge, progress, state, log }) {
+async function mergeTicket({ at, workBranch, runSuite, comparable, judge, progress, state, log }) {
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   for (;;) {
     progress('merge');
     const work = tip(at.main, workBranch);
     if (!work) throw new Blocked(`the work branch ${workBranch} is gone`);
-    tidy(at, state, log);
+    tidy(at, work, state, log);
     if (git(at.main, 'merge-base', '--is-ancestor', head(), work).ok) return { commit: head(), suite: null, old_failures: [] };
     await bringIn(at, workBranch, work);
     const commit = head();
@@ -55,6 +58,13 @@ async function mergeTicket({ at, workBranch, runSuite, judge, progress, state, l
       suite = 'passed';
       if (ran.code === 124) throw new Blocked(`the test suite ran out of time after merging ${workBranch} into ${at.branch}`);
       if (ran.code !== 0) {
+        if (!comparable(work, commit)) { // so that what already fails on the work branch isn't taken for new
+          log(`the suite has no result at ${work} yet, so it runs there too`);
+          stashLeftovers(at, state, 'merge', log);
+          gitOrFail(at.worktree, 'checkout', '--quiet', '--detach', work);
+          await runSuite();
+          tidy(at, work, state, log);
+        }
         progress('failures');
         const found = await judge(ran.step, work);
         if (found.failures.length) throw new Blocked(`the test suite fails after merging ${workBranch} into ${at.branch}`, found.failures);
@@ -68,12 +78,14 @@ async function mergeTicket({ at, workBranch, runSuite, judge, progress, state, l
 }
 
 // Ready to merge: on its own branch, without a merge that was cut off or files an earlier suite run left.
-function tidy(at, state, log) {
+// It may still be at a commit of the work branch, where the suite ran.
+function tidy(at, work, state, log) {
   if (!fs.existsSync(path.join(at.worktree, '.git'))) throw new Blocked(`${slashes(at.worktree)} is not a git worktree`);
   if (git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok) gitOrFail(at.worktree, 'merge', '--abort');
-  const on = git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out;
-  if (on !== at.branch) throw new Blocked(`the worktree is on ${on || 'no branch'} instead of ${at.branch}`);
   stashLeftovers(at, state, 'merge', log);
+  const on = branchOf(at.worktree);
+  if (!on && git(at.worktree, 'merge-base', '--is-ancestor', 'HEAD', work).ok) gitOrFail(at.worktree, 'checkout', '--quiet', at.branch);
+  else if (on !== at.branch) throw new Blocked(`the worktree is on ${on || 'no branch'} instead of ${at.branch}`);
 }
 
 async function bringIn(at, workBranch, work) {
@@ -87,21 +99,34 @@ async function bringIn(at, workBranch, work) {
 }
 
 // Moves the work branch from one commit to another; false when it is no longer at the first. Where the
-// branch is checked out the files move along, and git does nothing at all if that would touch a file the
-// user hasn't committed.
+// branch is checked out the files move along, and git first checks that this touches no file the user hasn't
+// committed. It can still fail halfway, such as on a file another program holds on Windows; what it wrote until
+// then looks uncommitted to the next try.
 async function moveForward(at, branch, from, to) {
+  let before = null, failure = '';
   for (let tries = 1; ; tries++) {
     if (tip(at.main, branch) !== from) return false;
     const where = checkedOut(at.main, branch);
     if (where && where.rebasing) throw new InTheWay(`${branch} is being rebased in ${where.path}`);
+    if (where && !before) before = dirty(where.path);
     const r = where
       ? await gitAsync(where.path, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', to)
       : git(at.main, 'update-ref', '-m', `factory: merge #${at.ticket}`, `refs/heads/${branch}`, to, from);
     const now = tip(at.main, branch);
     if (now === to) return true;
     if (now !== from) return false;
+    if (r.ok) { // the user switched branches just then, and git moved the one that is there now
+      throw new Blocked(`${where.path} was switched to ${branchOf(where.path) || 'no branch'} during the merge, and that was moved to ${to} ` +
+        `instead of ${branch}. To put it back, see: git -C "${where.path}" reflog`);
+    }
     const files = r.err.split(/\r?\n/).filter((l) => l.startsWith('\t')).map((l) => l.trim()); // as git lists them
+    const written = files.filter((f) => !before.includes(f));
+    if (tries > 1 && written.length) {
+      throw new InTheWay(`git could only partly update ${where.path} (${failure}). Close what holds the file, undo these ` +
+        `(git restore, and delete the new ones), then resume`, written);
+    }
     if (files.length) throw new InTheWay(`uncommitted files in ${where.path} are in the way: commit or move them`, files);
+    failure = lastLines(r.err || r.out, 2);
     // Such as another git command running there just now, or a merge the user is in the middle of.
     if (tries >= 5) throw new InTheWay(`git could not move ${branch} forward${where ? ` in ${where.path}` : ''}: ${lastLines(r.err || r.out, 3)}`);
     await pause(1000);
@@ -132,8 +157,11 @@ async function removeWorktree(at, { commit, begun, onBegin, state, log }) {
       if (gitOrFail(at.worktree, 'rev-parse', 'HEAD') !== commit) throw new Error('it has other commits than the merged one');
       stashLeftovers(at, state, 'merge', log);
       if (leftovers(at).length) throw new Error('it has files that git could not stash');
+      // git refuses a worktree with submodules unless forced, as commits can be in there and nowhere else.
+      const only = await gitAsync(at.worktree, 'submodule', '--quiet', 'foreach', '--recursive', 'git log --oneline HEAD --branches --not --remotes');
+      if (!only.ok || only.out) throw new Error(`a submodule may have commits that are nowhere else: ${lastLines(only.out || only.err, 2)}`);
       onBegin();
-      const r = await gitAsync(at.main, 'worktree', 'remove', at.worktree);
+      const r = await gitAsync(at.main, 'worktree', 'remove', '--force', at.worktree);
       if (!r.ok && known()) throw new Error(lastLines(r.err, 2));
     } else if (!begun) throw new Error("git doesn't know it as a worktree");
     await fs.promises.rm(at.worktree, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });

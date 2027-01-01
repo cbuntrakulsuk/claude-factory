@@ -93,24 +93,27 @@ function mainFolder(what) {
   return { main };
 }
 
+// Whether some process has this id: quick to find out, but it may be another one by now.
+function idInUse(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } }
+
 // Starts a script detached and passes on its answer. It is called with args and then the file to answer
-// in, which it must write once (see answerer). folder: where that file goes; what: its name in a problem.
+// in, which it must write once (see answerer). One that hasn't answered in time has its pid in the answer. folder: where that file goes; what: its name in a problem.
 function launch(script, args, { folder, what, log }) {
-  const notStarted = (problem) => ({ ok: false, refused: 'setup', problem, how_to_clear: [] });
+  const notStarted = (problem, stillStarting = null) => ({ ok: false, refused: 'setup', problem, how_to_clear: [],
+    ...(stillStarting ? { pid: stillStarting } : {}) });
   const answerFile = path.join(folder, `start-${process.pid}-${Date.now()}.json`);
   let pid;
   try { pid = startDetached([path.resolve(script), ...args, answerFile], `${answerFile}.job`); } catch (e) {
     locks.remove(`${answerFile}.job`);
     return notStarted(`the ${what} could not be started: ${e.message}`);
   }
-  const running = () => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
   for (const deadline = Date.now() + 90000; Date.now() < deadline; locks.sleep(100)) {
-    const ended = !running();
+    const ended = !idInUse(pid);
     const answer = readJson(answerFile);
     if (answer) { locks.remove(answerFile); return answer; }
     if (ended) return notStarted(`the ${what} (process ${pid}) ended before it answered; see ${slashes(log)}`);
   }
-  return notStarted(`the ${what} (process ${pid}) has not answered yet; see ${slashes(log)} before starting it again`);
+  return notStarted(`the ${what} (process ${pid}) has not answered yet; see ${slashes(log)} before starting it again`, pid);
 }
 
 // In the launched process: the function that answers, with whether it did in .done.
@@ -215,5 +218,5 @@ function spawnBash(args, options) {
 }
 
 module.exports = { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places,
-  ignoredFolder, withoutSecrets, mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
+  ignoredFolder, withoutSecrets, mainFolder, idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
   findBash, spawnBash };
