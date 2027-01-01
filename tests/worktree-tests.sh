@@ -144,6 +144,9 @@ FAKE_MODE=tree start_case start-term --step fix-16 --role fix --engine sonnet
 FAKE_MODE=tree start_case start-kill --step fix-17 --role fix --engine sonnet
 case_runner=""
 FAKE_MODE=busy start_case busy --step fix-18 --role fix --engine sonnet
+# A suite whose shell turns into another program after a while, then runs out of time.
+start_case becomes --step test-12 --role test --engine sonnet --timeout 10s \
+  --pretest "sleep 2.2; exec node '$here/fake-tree.js' '$tmp/becomes/beat-child'"
 cases="term kill timeout busy"
 if [ -r "/proc/$$/winpid" ]; then
   FAKE_MODE=tree start_case windows --step fix-14 --role fix --engine sonnet
@@ -170,11 +173,11 @@ kill -TERM "${runner_pids[0]}"
 kill -KILL "${runner_pids[1]}" "${runner_pids[3]}"
 if [ -r "/proc/$$/winpid" ]; then
   # From a native program, as the ticket runner will: Windows has no signals, so no trap runs.
-  node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[7]}/winpid")"
-  taskkill //F //T //PID "$(cat "/proc/${runner_pids[8]}/winpid")" > /dev/null 2>&1
+  node -e 'process.kill(Number(process.argv[1]))' "$(cat "/proc/${runner_pids[8]}/winpid")"
+  taskkill //F //T //PID "$(cat "/proc/${runner_pids[9]}/winpid")" > /dev/null 2>&1
   # The process that holds the job: the one PowerShell this runner started.
   for d in /proc/[0-9]*; do
-    [ "$(cat "$d/ppid")" = "${runner_pids[9]}" ] && grep -qa step-job.ps1 "$d/cmdline" &&
+    [ "$(cat "$d/ppid")" = "${runner_pids[10]}" ] && grep -qa step-job.ps1 "$d/cmdline" &&
       taskkill //F //PID "$(cat "$d/winpid")" > /dev/null
   done
 fi
@@ -194,6 +197,7 @@ expect "suite: its shell ended"          stopped suite beat-worker
 expect "suite: its program ended"        stopped suite beat-child
 # These workers may have been ended before they did anything, so having run isn't asked for.
 quiet() { [ "$(printf '%s\n' "$before" | grep "^$1/")" = "$(printf '%s\n' "$after" | grep "^$1/")" ]; }
+expect "becomes: its program ended"      stopped becomes beat-child
 expect "start-term: nothing left running" quiet start-term
 expect "start-kill: nothing left running" quiet start-kill
 expect "the timeout is reported"         file_has "$tmp/timeout/stdout.txt" '"status":"timed_out"'
@@ -218,7 +222,7 @@ if [ -r "/proc/$$/winpid" ]; then
   no_job job-broken '1s/^/syntax error (\n/' --step test-22 --role test --pretest "touch '$tmp/job-broken/suite-ran'"
   expect "script broken: exits 2"        is "$rc" 2
   expect "...names the test suite"       file_has "$tmp/stderr.txt" 'its test suite can'
-  expect "...and what PowerShell said"   file_has "$tmp/stderr.txt" 'step-job.ps1:'
+  expect "...and what PowerShell said"   file_has "$tmp/stderr.txt" 'job object (At '
   expect "...which never started"        [ ! -e "$tmp/job-broken/suite-ran" ]
   sleep 6 # past the slow one's wake-up
   expect "a late job starts nothing"     [ ! -e "$tmp/job-slow/args.txt" ]

@@ -1,14 +1,17 @@
 # step-job.ps1: run a factory step's worker or suite inside a Windows job object, so that it ends
 # together with everything it starts. run-step.sh starts this on Windows; nothing else should.
 #
-# Usage: step-job.ps1 -Bash <bash.exe> -Script <file>
+# Usage: step-job.ps1 -Bash <bash.exe> -Script <file> -Runner <Windows process id of run-step.sh>
 # It joins the job itself and then starts the script, so the script and all it starts are in the job
 # from their first moment. Windows ends whatever is in the job when this process ends, however it ends.
 #   stdout  one line: "ready" once it is in the job, or "failed: <reason>" (and it exits 1)
-#   stdin   a byte: start the script. Closed: end everything. The runner holds the other end, so it
-#           closes by itself when the runner is gone.
+#   stdin   a byte: start the script. Closed: end everything.
+# It also ends everything when the runner is gone. The runner only sends that byte after "ready", when
+# its process is already open here, so its id can't have become another program's. (Its end of stdin
+# closing isn't enough: a runner killed just as it starts a command leaves a copy of itself, stuck,
+# that can hold it open.)
 # Exits with the script's exit code. What the script left running then keeps running.
-param([string]$Bash, [string]$Script)
+param([string]$Bash, [string]$Script, [int]$Runner)
 $ErrorActionPreference = 'Stop'
 try {
   $api = Add-Type -PassThru -Namespace Factory -Name Job -MemberDefinition @'
@@ -34,22 +37,24 @@ public static IntPtr Join() {
 }
 '@
   $job = $api::Join()
+  $runnerProcess = [Diagnostics.Process]::GetProcessById($Runner)
+  $null = $runnerProcess.Handle
 } catch {
   [Console]::Out.WriteLine("failed: $($_.Exception.GetBaseException().Message)")
   exit 1
 }
 [Console]::Out.WriteLine('ready')
 
-$runner = [Console]::OpenStandardInput()
+$stdin = [Console]::OpenStandardInput()
 $byte = New-Object byte[] 1
-if ($runner.Read($byte, 0, 1) -eq 0) { exit 1 }
+if ($stdin.Read($byte, 0, 1) -eq 0) { exit 1 }
 $start = New-Object Diagnostics.ProcessStartInfo $Bash, "`"$Script`""
 $start.UseShellExecute = $false
 # Its own stdin: a Git Bash program hangs at startup when it shares the pipe being read here.
 $start.RedirectStandardInput = $true
 $child = [Diagnostics.Process]::Start($start)
 $child.StandardInput.Close()
-$closed = $runner.ReadAsync($byte, 0, 1)
-while (-not $child.WaitForExit(100)) { if ($closed.IsCompleted) { exit 1 } }
+$closed = $stdin.ReadAsync($byte, 0, 1)
+while (-not $child.WaitForExit(100)) { if ($closed.IsCompleted -or $runnerProcess.HasExited) { exit 1 } }
 $api::EndWithUs($job, $false)
 exit $child.ExitCode

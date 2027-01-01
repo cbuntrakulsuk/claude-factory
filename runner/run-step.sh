@@ -294,7 +294,8 @@ started=$SECONDS
 # is gone. If the job can't be set up, the child is not started.
 #
 # Elsewhere, processes are traced by parent and group, and a small watcher that the child starts before
-# its real work does it if this script is killed. An id counts as ours only with the start time we saw.
+# its real work does it if this script is killed. An id counts as ours only as long as this script is its
+# parent, or with the start time we saw.
 # What can still be missed there:
 #   - a program that moved to a group of its own and whose parent ended before we listed it
 #   - an id reused in the instant between a listing and the kill, or within the clock tick it began in
@@ -303,18 +304,21 @@ started=$SECONDS
 # ---------------------------------------------------------------------------------------------
 on_windows=false
 if [ -r "/proc/$$/winpid" ]; then on_windows=true; fi
-child_pid="" child_start="" starting=false stop_code="" job_stdin="" job_timeout=30
+child_pid="" starting=false stop_code="" job_stdin="" job_stdout="" job_timeout=30
 
 # processes: one line for each: id, parent, group, state, start time. Not used on Windows.
 processes() {
-  if [ -r "/proc/$$/stat" ]; then
+  if [ -r /proc/self/stat ]; then
     # ps on Linux works out start times from the clock, and can be a second off from call to call.
     cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\([0-9]*\) (.*) /\1 /p' | awk '{ print $1, $3, $4, $2, $21 }'
   else
     LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o stat= -o lstart= | awk '{ print $1, $2, $3, $4, $5 $6 $7 $8 $9 }'
   fi
 }
-start_of() { processes | awk -v pid="$1" '$1 == pid && $4 !~ /^Z/ { print $5 }'; }
+# process_of <pid>: its parent and start time, "none" if it isn't running, nothing if that can't be told.
+process_of() {
+  processes | awk -v pid="$1" '$1 == pid && $4 !~ /^Z/ { print $2, $5; found = 1 } END { if (NR && !found) print "none" }'
+}
 
 # end_tree <pid> <start time>: end that process and everything it started. TERM first, then KILL,
 # again until nothing of it is left.
@@ -354,6 +358,7 @@ end_tree() {
 
 # end_child: end the current child and everything it started.
 end_child() {
+  local found
   [ -n "$child_pid" ] || return 0
   if $on_windows; then
     [ -z "$job_stdin" ] || eval "exec $job_stdin>&-"
@@ -361,13 +366,30 @@ end_child() {
     wait "$child_pid" 2>/dev/null
     rm -f "$run_dir/$step.command.sh" "$run_dir/$step.job.txt"
   else
-    end_tree "$child_pid" "$child_start"
+    # Ours for certain while this script is its parent. Its start time is read now and not when it was
+    # started, because macOS can change it when a process becomes another program.
+    for _ in 1 2 3; do
+      found=$(process_of "$child_pid")
+      [ -z "$found" ] || break
+      sleep 1
+    done
+    case "$found" in
+      '' | "$$ "*) end_tree "$child_pid" "${found#* }" ;;
+    esac
   fi
 }
 
 child_done() { # once it has been waited for
   child_pid=""
   if $on_windows; then rm -f "$run_dir/$step.command.sh" "$run_dir/$step.job.txt"; fi
+}
+
+# pause <seconds>: wait, or less when the child ends. On Windows without starting a program: Git Bash
+# leaves a stuck process behind when it is killed while it starts one.
+pause() {
+  if ! $on_windows; then sleep "$1"; return; fi
+  read -r -t "$1" -u "$job_stdout" _ 2>/dev/null
+  [ "$?" -gt 128 ] || sleep 0.2 # not a timeout: the child has just ended
 }
 
 # A signal that arrives while a child is being started waits until the child is known.
@@ -385,7 +407,7 @@ trap 'stop_early 129' HUP
 # own process group, after calling the function <setup> there, and set child_pid. An empty <stderr>
 # joins it to stdout. Call child_done once it has been waited for.
 start_child() {
-  local name ready="" job_stdout="" command_file="$run_dir/$step.command.sh" job_errors="$run_dir/$step.job.txt"
+  local name ready="" command_file="$run_dir/$step.command.sh" job_errors="$run_dir/$step.job.txt"
   starting=true
   set -m
   if $on_windows; then
@@ -405,7 +427,6 @@ start_child() {
   else
     run_watched "$@" &
     child_pid=$!
-    child_start=$(start_of "$child_pid")
   fi
   set +m
   if $on_windows; then
@@ -428,30 +449,37 @@ start_child() {
 }
 
 run_in_job() { # <setup> <command file>, in the child, on Windows
+  local runner_winpid
+  read -r runner_winpid < "/proc/$$/winpid"
   "$1"
   # Git Bash rewrites variables that look like paths for a native program; the child is to get them as
   # they are.
   export MSYS2_ENV_CONV_EXCL='*'
   exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script_dir/step-job.ps1" \
-    -Bash "$(cygpath -w "$BASH")" -Script "$2"
+    -Bash "$(cygpath -w "$BASH")" -Script "$2" -Runner "$runner_winpid"
 }
 
 run_watched() { # as start_child, in the child, elsewhere
   # Bash 3.2 has no BASHPID; there, a shell started from here reports its parent.
-  local self=${BASHPID:-} self_start runner_start
+  local self=${BASHPID:-} found start=""
   # shellcheck disable=SC2016
   [ -n "$self" ] || self=$(exec sh -c 'echo "$PPID"')
-  self_start=$(start_of "$self") runner_start=$(start_of "$$")
-  if [ -z "$self_start" ] || [ -z "$runner_start" ]; then
-    printf 'run-step: not started: this script has ended, or processes cannot be listed\n' > "${4:-$3}"
+  if [ -z "$(process_of "$self")" ]; then
+    printf 'run-step: not started: processes cannot be listed\n' > "${4:-$3}"
     exit 1
   fi
   # Started through a subshell that exits at once, in a group of its own, so killing this script's
-  # group doesn't take the watcher along.
+  # group doesn't take the watcher along. While this script lives, it is the child's parent.
   set -m
   ( (
-    while [ "$(start_of "$self")" = "$self_start" ]; do
-      [ "$(start_of "$$")" = "$runner_start" ] || { end_tree "$self" "$self_start"; break; }
+    while :; do
+      found=$(process_of "$self")
+      case "$found" in
+        '') ;; # couldn't look; try again
+        "$$ "*) start=${found#* } ;;
+        none) break ;;
+        *) end_tree "$self" "$start"; break ;;
+      esac
       sleep 1
     done
   ) & ) > /dev/null 2>&1 < /dev/null &
@@ -493,7 +521,7 @@ run_suite() {
         end_child
         break
       fi
-      sleep 1
+      pause 1
     done
     wait "$pid" 2>/dev/null
     code=$?
@@ -582,7 +610,7 @@ while kill -0 "$pid" 2>/dev/null; do
     end_child
     break
   fi
-  sleep 2
+  pause 2
 done
 wait "$pid" 2>/dev/null
 exit_code=$?

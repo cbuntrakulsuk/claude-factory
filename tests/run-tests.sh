@@ -433,7 +433,9 @@ guard="$here/../runner/shutdown-guard.js"
 gruns="$tmp/guard-runs"
 gstate() { node -e 'const s=require(process.argv[1]);console.log(s.status+"|"+(s.reason||""))' "$(native "$gruns/shutdown.json")"; }
 gwait() { # gwait <seconds>: until the fake shutdown ran, or the time is up
-  local i=0; while [ ! -f "$gruns/shut.txt" ] && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done; }
+  local i=0; while [ ! -f "$gruns/shut.txt" ] && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done
+  # The guard saves its state just after that.
+  while has "$(gstate)" 'shutting_down' && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done; }
 g() { (cd "$repo" && FACTORY_SHUTDOWN_POLL=0.2 FACTORY_SHUTDOWN_CMD="echo shut > \"$(native "$gruns/shut.txt")\"" \
   node "$guard" "$@" --runs "$(native "$gruns")" 2>"$tmp/stderr.txt"); }
 rm -rf "$gruns"
