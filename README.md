@@ -339,7 +339,7 @@ claude plugin validate .                 # manifest checks
 claude --plugin-dir .                    # try the plugin from this checkout
 ```
 
-CI runs the tests on Linux, macOS and Windows, plus shellcheck. `run-step.sh` is written for bash 3.2
+CI runs the tests on Linux, macOS and Windows, plus shellcheck and a check that the JSON files parse. `run-step.sh` is written for bash 3.2
 (the macOS default) and needs nothing beyond standard Unix tools. The other scripts need Node, and nothing
 from npm.
 
