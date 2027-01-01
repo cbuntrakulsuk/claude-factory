@@ -131,7 +131,8 @@ start_case() { # start_case <name> <arguments...>: its files go to $tmp/<name>/;
 }
 FAKE_MODE=tree start_case term --step fix-11 --role fix --engine sonnet
 FAKE_MODE=tree start_case kill --step fix-12 --role fix --engine sonnet
-FAKE_MODE=tree start_case timeout --step fix-13 --role fix --engine sonnet --timeout 12s
+# 45 s, here and for "becomes": a slow machine must get the step going before its time is up.
+FAKE_MODE=tree start_case timeout --step fix-13 --role fix --engine sonnet --timeout 45s
 start_case suite --step test-11 --role test --engine sonnet \
   --pretest "node '$here/fake-tree.js' '$tmp/suite/beat-child' &
     for _ in \$(seq 1 900); do printf . >> '$tmp/suite/beat-worker'; sleep 0.2; done"
@@ -146,7 +147,7 @@ FAKE_MODE=tree start_case start-kill --step fix-17 --role fix --engine sonnet
 case_runner=""
 FAKE_MODE=busy start_case busy --step fix-18 --role fix --engine sonnet
 # A suite whose shell turns into another program after a while, then runs out of time.
-start_case becomes --step test-12 --role test --engine sonnet --timeout 10s \
+start_case becomes --step test-12 --role test --engine sonnet --timeout 45s \
   --pretest "sleep 2.2; exec node '$here/fake-tree.js' '$tmp/becomes/beat-child'"
 cases="term kill timeout busy"
 if [ -r "/proc/$$/winpid" ]; then
