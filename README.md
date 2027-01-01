@@ -70,9 +70,12 @@ Then, in each repository you want to use it in:
 
 Setup checks your tools, reads the codebase to draft `.factory/project.md` (how to build, test and look
 at the product) and `.factory/config.json`, and runs the commands in them to check they work, including
-the test suite once to record which tests already fail. It then shows you the drafts, the results and
-the labels it would create, and writes nothing until you confirm. Last, it checks every engine. Commit the `.factory/` files it writes; run output goes to `.factory/runs/`, which
-is git-ignored.
+the test suite once to record which tests already fail. It proposes `worktree_setup` (how to prepare a
+new worktree, such as `npm ci`), `worktree_copy` (git-ignored local files each worktree needs) and
+`max_parallel_tickets`, and checks that the project's test, lint and typecheck commands don't pick up
+files in `.factory/worktrees/`. It then shows you the drafts, the results and the labels it would create,
+and writes nothing until you confirm. Last, it checks every engine. Commit the `.factory/` files it
+writes; run output goes to `.factory/runs/`, which is git-ignored.
 
 ## Use
 
@@ -185,8 +188,11 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
 | `max_turns.<role>` | 200 / 120 / 60 / 80 | Turn limit for implement / fix / review / test. |
-| `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
+| `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. `timeout_minutes.setup` (default `15`) is how long `worktree_setup` may run. |
 | `test_command` | `null` | The project's automated test command. When set, the runner runs it once after each implement or fix step that commits, and before each test step, reusing the result at the same commit. Workers never run the full suite themselves: implementers run only the tests for what they changed, and new failures (compared with the suite at the step's starting commit, or the known failures in project.md) go to a fix round. |
+| `worktree_setup` | `null` | A command run once in each new ticket worktree before the implement step, such as `"npm ci"`. If it fails or runs longer than `timeout_minutes.setup`, the ticket is blocked with its output. |
+| `worktree_copy` | `[]` | Git-ignored files and folders copied from the main folder into each new worktree, as paths relative to the repository root; globs such as `"assets/music/*.ogg"` work, e.g. `[".env", "assets/music/*.ogg"]`. They are never committed. A missing path is named in the report. |
+| `max_parallel_tickets` | `2` | Most tickets that may run at once. Set `1` for a project that can't run twice at once, such as a heavy Unity project. The scheduler still runs one ticket at a time for now. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |
@@ -242,6 +248,12 @@ started it. It works in the git worktree `.factory/worktrees/412`, on the branch
 main folder doesn't change. It implements the ticket, then reviews and tests it, and writes
 `.factory/runs/412/report.md`. It asks the `roles.runner` engine for the ticket's level, whether to test it
 and which suite failures are new; each answer and its reason is in `state.json`. It never merges, pushes, or changes anything on GitHub.
+
+Before the implement step in each new worktree, the runner copies the git-ignored files listed in
+`worktree_copy` from the main folder and runs `worktree_setup`, if one is set. Missing copied files are
+named in the report, and a setup command that fails or runs too long blocks the ticket with its output.
+Each live worktree gets its own `FACTORY_PORT` (from 4100), passed to every step and test suite that runs
+in it, so two dev servers don't collide.
 
 It handles failures as `/factory:run` does, without asking anyone:
 
@@ -326,6 +338,8 @@ it yet.
   <ticket>/merge-<n>.*           scheduler: the suite after a merge
   status/board.json              scheduler: every ticket and command
   requests/                      scheduler: what it was asked and hasn't done yet
+  ports.json                     each live worktree's FACTORY_PORT
+  <ticket>/worktree-setup.*      worktree_setup's output and summary, when one is set
   scheduler.lock, scheduler.log  scheduler: its process id and start time while it runs, and what it did
   report.md                      with shutdown: the final report
   shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why

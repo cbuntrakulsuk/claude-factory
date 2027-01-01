@@ -6,5 +6,6 @@ tests/.tmp-judgment/
 tests/.tmp-recovery/
 tests/.tmp-merge/
 tests/.tmp-scheduler/
+tests/.tmp-worktree-prep/
 # Factory run output, if you dogfood the factory on this repo
 .factory/runs/

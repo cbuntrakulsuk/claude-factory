@@ -4,6 +4,7 @@ const path = require('path');
 const { places, gitOrFail, readText, readJson, ignoredFolder, findBash, spawnBash, slashes, leftovers } = require('./common.js');
 const { writeWhole } = require('./process-lock.js');
 const { removeWorktree } = require('./merge-ticket.js');
+const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
 
 async function docs(s, c, rows, settings) {
   const merged = rows.filter(r => r.t.state === 'merged');
@@ -25,9 +26,17 @@ async function docs(s, c, rows, settings) {
     if (!fs.existsSync(path.join(at.worktree, '.git'))) {
       gitOrFail(s.main, 'worktree', 'add', '-b', at.branch, at.worktree, c.docs_base);
     }
+    const port = claimPort(s.main, at.ticket, at.worktree);
     const task = path.join(at.folder, 'docs.task.md');
     const summary = path.join(at.folder, 'docs.summary.json');
     if (!fs.existsSync(summary)) {
+      copyIgnored({ main: s.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log: s.log });
+      try {
+        await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log: s.log, env: portEnv(port) });
+      } catch (e) {
+        if (e.problems) state.problems.push(...e.problems);
+        throw e;
+      }
       const context = merged.map(({ t, state }) => [ '#' + t.ticket + ' ' + t.title + ' ' + t.commit,
         ...(state.summary || []), ...(state.notes || [])].join('\n')).join('\n\n');
       fs.writeFileSync(task, 'Only update documentation in this worktree. Check for earlier work and commit any changes.\n' +
@@ -41,7 +50,7 @@ async function docs(s, c, rows, settings) {
       findBash();
       const fd = fs.openSync(at.log, 'a');
       try {
-        const worker = spawnBash(args, { cwd: at.worktree, stdio: ['ignore', fd, fd] });
+        const worker = spawnBash(args, { cwd: at.worktree, env: portEnv(port), stdio: ['ignore', fd, fd] });
         await new Promise((resolve, reject) => {
           worker.on('error', reject);
           worker.on('close', resolve);
@@ -55,8 +64,11 @@ async function docs(s, c, rows, settings) {
     if (!fs.existsSync(at.state)) {
       if (leftovers(at).length) throw new Error('Uncommitted changes on ' + at.branch);
       writeWhole(at.state, JSON.stringify({ ticket: at.ticket, title: 'Docs', status: 'done', work_branch: workBranch,
-        branch: at.branch, base: c.docs_base, level: 'simple', merge_tries: 0, steps: [], tried: [], notes: [],
+        branch: at.branch, base: c.docs_base, level: 'simple', merge_tries: 0, port, steps: [], tried: [], notes: [],
         what_to_test: [], suggestions: [], problems: [], engines_out: [] }));
+    } else {
+      const saved = readJson(at.state);
+      if (saved && !saved.port) { saved.port = port; writeWhole(at.state, JSON.stringify(saved)); }
     }
     const entry = { ticket: at.ticket, work_branch: workBranch };
     const mergedDocs = await s.mergeBranch(entry, at, readJson(at.state), state.problems, settings.test_command);

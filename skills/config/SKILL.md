@@ -28,8 +28,8 @@ With no arguments, ask with the AskUserQuestion tool (a picker, not a typed repl
 
 1. One question, multi-select: "What do you want to change?" Options: **Engines** (implementer,
    reviewer, fixer, tester, runner), **Mode** (auto / light / full), **Watch windows**, **Other settings**
-   (fix rounds, close done tickets, review and test order, usage report). If the user picks nothing
-   or cancels, stop.
+   (fix rounds, close done tickets, review and test order, usage report, worktree setup and copied files,
+   parallel ticket limit). If the user picks nothing or cancels, stop.
 2. One question per picked area, at most four in the call, plus a last question **Save for** with
    options **All my projects** (`~/.claude/factory/config.json`) and **This project only**
    (`.factory/config.json`). Put the more likely one first: this project when `.factory/config.json`
@@ -55,10 +55,17 @@ one-line summary. Change nothing the user didn't pick.
   `{ "simple": ..., "complex": ... }` with the old engine on the other level. `<role> <engine>` sets it
   back to one engine for both. Not for `runner`, which is always one engine.
 - `fallback <from> <to>`: set one fallback-map entry; `fallback <from> none` removes it.
-- `<key> <value>` for the plain options: `max_fix_rounds` (number), `mode` (`auto`, `full` or `light`), `review_and_test` (`parallel` or
+- `<key> <value>` for the plain options: `max_fix_rounds` (number), `max_parallel_tickets` (number, 1 or more), `mode` (`auto`, `full` or `light`), `review_and_test` (`parallel` or
   `sequential`), `on_blocked` (`revert` or `keep`), `close_done` (`true` or `false`), `watch` (`auto`, `true` or `false`; `auto` means on inside herdr), `usage_report` (`true` or `false`), `shutdown_idle_minutes` (number), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),
   `rate_limit_retries`, `rate_limit_wait_seconds` (numbers).
+- `worktree_setup <command>` sets the command run once in each new worktree before the implement step,
+  such as `npm ci`; `worktree_setup none` clears it.
+- `worktree_copy add <path>` and `worktree_copy remove <path>` change the list of git-ignored files or
+  folders copied from the main folder into each new worktree (paths relative to the repository root;
+  globs such as `assets/music/*.ogg` work); `worktree_copy none` clears the list.
 - `max_turns.<role> <n>` and `timeout_minutes.<role> <n>`, with role `implement`, `fix`, `review`, `test`.
+  `timeout_minutes.setup <minutes>` sets how long `worktree_setup` may run (default 15; a positive
+  number of minutes).
 - `allow.<role> add <rule>` / `allow.<role> remove <rule>`, role `implement`, `review` or `test`, e.g.
   `allow.test add "Bash(npm run e2e:*)"`.
 

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Each new ticket worktree is prepared before the implement step. `worktree_setup` runs once in it
+  (blocking the ticket with its output if it fails or runs longer than `timeout_minutes.setup`);
+  `worktree_copy` copies the named git-ignored files in without ever committing them, naming missing
+  files in the report. Every step and test suite in a worktree gets the same `FACTORY_PORT`, with no
+  two live worktrees sharing one. `/factory:setup` proposes these settings with `max_parallel_tickets`
+  and checks the project's test, lint and typecheck commands ignore `.factory/worktrees/`;
+  `/factory:config` shows and changes them. Existing projects need no change.
 - `runner/scheduler.js queue <ticket>...`: run tickets one after another in the background and merge each one
   that passes into the work branch, at exactly the commit the suite passed on. `status/board.json` lists
   every ticket. A conflict or new suite failures go back to the ticket's runner, which judges the failures,

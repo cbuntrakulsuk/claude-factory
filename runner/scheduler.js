@@ -42,6 +42,7 @@ const locks = require('./process-lock.js');
 const { progressLabels, finishCommands } = require('./finish-command.js');
 const { reportText } = require('./report.js');
 const { mergeTicket, removeWorktree, pause } = require('./merge-ticket.js');
+const { claimPort, portEnv } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, git, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
   idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, needsMergeReview, findBash, spawnBash } = require('./common.js');
 
@@ -389,12 +390,14 @@ class Scheduler {
     while (fs.existsSync(path.join(at.folder, `merge-${n}.runner.txt`))) n++;
     const minutes = Math.max(15, (loadSettings(this.main).timeout_minutes || {}).test || 0); // as long as before a test step
     const step = `merge-${n}`, output = path.join(at.folder, `${step}.runner.txt`);
+    const saved = readJson(at.state);
+    const port = (saved && saved.port) || claimPort(this.main, at.ticket, at.worktree);
     this.log(`#${at.ticket}: the suite, as ${step}`);
     const to = fs.openSync(output, 'w');
     let ended;
     try {
       const child = spawnBash([path.join(__dirname, 'run-step.sh'), '--ticket', String(at.ticket), '--step', step, '--role', 'suite',
-        '--runs-dir', at.runs].map(slashes).concat('--suite-timeout', `${minutes}m`, '--suite', command), { cwd: at.worktree, stdio: ['ignore', to, to] });
+        '--runs-dir', at.runs].map(slashes).concat('--suite-timeout', `${minutes}m`, '--suite', command), { cwd: at.worktree, env: portEnv(port), stdio: ['ignore', to, to] });
       ended = new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); });
       ended.catch(() => {}); // it is awaited below
       if (child.pid) this.lock.addStep(step, child.pid);

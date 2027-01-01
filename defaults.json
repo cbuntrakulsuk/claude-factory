@@ -23,9 +23,13 @@
     "implement": 60,
     "fix": 40,
     "review": 20,
-    "test": 45
+    "test": 45,
+    "setup": 15
   },
   "test_command": null,
+  "worktree_setup": null,
+  "worktree_copy": [],
+  "max_parallel_tickets": 2,
   "max_budget_usd": null,
   "max_fix_rounds": 2,
   "mode": "auto",

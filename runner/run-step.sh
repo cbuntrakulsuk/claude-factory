@@ -7,11 +7,14 @@
 #   run-step.sh --ticket 12 --step merge-1 --role suite --suite <command> [--suite-timeout <t>] [--runs-dir <dir>]
 #                         only run the test suite, at the current commit: no worker, engine or task. It reuses and
 #                         keeps results as below, and its short summary has the automated_* fields
+#   run-step.sh --ticket 12 --step worktree-setup --role setup --suite <command> [--timeout <t>] [--runs-dir <dir>]
+#                         only run a command in the worktree (worktree_setup): no worker, engine or task, and its
+#                         result is not cached. Its summary has ok, automated_exit_code, automated_file and timed_out
 #
 # Required for a step:
 #   --ticket <n>          GitHub issue number
 #   --step <name>         name for this step's files, e.g. implement, review-1, test-2, fix-1
-#   --role <role>         implement | fix | review | test | judge | suite (decides prompt, permissions and limits)
+#   --role <role>         implement | fix | review | test | judge | suite | setup (decides prompt, permissions and limits)
 #   --engine <name>       an engine file name, without .env (see README.md, Engines)
 #   --task <file>         markdown with this step's task: ticket text, BASE, what to test, problems
 # Options:
@@ -110,6 +113,12 @@ if [ "$role" = suite ]; then
   fi
   engine=none
 fi
+if [ "$role" = setup ]; then
+  if [ -n "$engine$task$resume$pretest$schema$suite_from" ] || $check; then
+    die "--role setup takes only --suite, --timeout and --runs-dir"
+  fi
+  engine=none
+fi
 [ -n "$engine" ] || die "--engine is required"
 [[ "$engine" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "bad engine name: $engine"
 
@@ -140,7 +149,7 @@ engine_file=""
 for dir in "$main_root/.factory/engines" "$user_dir/engines" "$plugin_root/engines"; do
   if [ -f "$dir/$engine.env" ]; then engine_file="$dir/$engine.env"; break; fi
 done
-[ "$role" != suite ] || engine_file=/dev/null
+case "$role" in suite|setup) engine_file=/dev/null ;; esac
 [ -n "$engine_file" ] || die "engine '$engine' not found. Looked for $engine.env in .factory/engines/, $user_dir/engines/ and the plugin's engines/. Copy one from the plugin's engines/examples/."
 
 eng_keys=() eng_vals=()
@@ -223,9 +232,13 @@ case "$role" in
   test)      role_prompt=tester;      d_turns=80;  d_timeout=45m ;;
   judge)     role_prompt=judge;       d_turns=5;   d_timeout=5m ;;
   suite)     role_prompt="";          d_turns=1;   d_timeout=1m; [ -n "$suite" ] || die "--role suite needs --suite" ;;
-  *)         die "--role must be implement, fix, review, test, judge or suite" ;;
+  setup)     role_prompt="";          d_turns=1;   d_timeout=15m; [ -n "$suite" ] || die "--role setup needs --suite" ;;
+  *)         die "--role must be implement, fix, review, test, judge, suite or setup" ;;
 esac
-[ "$role" = suite ] || { [ -n "$task" ] && [ -f "$task" ]; } || die "--task must name an existing file"
+case "$role" in
+  suite|setup) ;;
+  *) { [ -n "$task" ] && [ -f "$task" ]; } || die "--task must name an existing file" ;;
+esac
 max_turns=${max_turns:-$d_turns}
 [[ "$max_turns" =~ ^[0-9]+$ ]] || die "--max-turns must be a number"
 timeout=${timeout:-$d_timeout}
@@ -235,7 +248,7 @@ timeout_s=$(( 10#${BASH_REMATCH[1]} ))
 [ "$timeout_s" -gt 0 ] || die "--timeout must be more than zero"
 [ -z "$budget" ] || [[ "$budget" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "--max-budget must be a number"
 [ -z "$pretest" ] || [ "$role" = test ] || die "--pretest is only for --role test"
-[ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || [ "$role" = suite ] || die "--suite is only for --role implement, fix or suite"
+[ -z "$suite" ] || [ "$role" = implement ] || [ "$role" = fix ] || [ "$role" = suite ] || [ "$role" = setup ] || die "--suite is only for --role implement, fix, suite or setup"
 if [ -n "$suite_from" ]; then
   [ -n "$suite" ] || die "--suite-from needs --suite"
   suite_from=$(git rev-parse --verify --quiet "$suite_from^{commit}") || die "--suite-from must name a commit"
@@ -282,10 +295,10 @@ case "$role" in
     allowed=("${read_tools[@]}" Skill)
     denied=("${deny_always[@]}" "${no_write[@]}")
     mode=default ;;
-  judge|suite)
+  judge|suite|setup)
     mode=default ;; # no tools at all, so no rules either (see args below)
 esac
-if [ -n "$runs_arg" ] && [ "$role" != judge ] && [ "$role" != suite ]; then
+if [ -n "$runs_arg" ] && [ "$role" != judge ] && [ "$role" != suite ] && [ "$role" != setup ]; then
   # A bare Read or Edit rule allows any path, the main folder included. Without them the permission
   # mode limits the file tools to the worktree and the --add-dir folder (see args below).
   # This keeps a worker from straying; it is not a security boundary, because the Bash rules aren't
@@ -546,16 +559,16 @@ run_watched() { # as start_child, in the child, elsewhere
 # ---------------------------------------------------------------------------------------------
 suite_dir="$runs_root/suite"
 suite_dir_rel="$runs_shown/suite"
-automated_exit="" automated_reused=false head_sha=""
+automated_exit="" automated_reused=false automated_timed_out=false head_sha=""
 start_sha=$(git rev-parse HEAD 2>/dev/null) || start_sha=""
 
-# run_suite <command> <deadline in $SECONDS>: writes $automated_file, sets automated_exit,
-# automated_reused and head_sha.
+# run_suite <command> <deadline in $SECONDS> [cache]: writes $automated_file, sets automated_exit,
+# automated_reused, automated_timed_out and head_sha. cache=false never reads or keeps a result by commit.
 run_suite() {
-  local cmd=$1 deadline=$2 cache body pid code suite_timed_out=false
+  local cmd=$1 deadline=$2 cache_it=${3:-true} cache body pid code suite_timed_out=false
   head_sha=$(git rev-parse HEAD 2>/dev/null) || head_sha=""
   cache="$suite_dir/${head_sha:-nohead}.txt"
-  if [ -n "$head_sha" ] && [ -f "$cache" ] && cp "$cache" "$automated_file"; then
+  if [ "$cache_it" = true ] && [ -n "$head_sha" ] && [ -f "$cache" ] && cp "$cache" "$automated_file"; then
     automated_reused=true
   else
     body="$run_dir/$step.automated.tmp"
@@ -577,13 +590,26 @@ run_suite() {
     $suite_timed_out && code=124
     { printf 'exit code: %s\n' "$code"; cat "$body"; } > "$automated_file"
     rm -f "$body"
-    if [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then
-      mkdir -p "$suite_dir" && cp "$automated_file" "$cache.$$.tmp" && mv -f "$cache.$$.tmp" "$cache"
-      rm -f "$cache.$$.tmp"
+    if [ "$cache_it" = true ] && [ -n "$head_sha" ] && [ "$code" != 124 ] && [ "$code" != 137 ]; then
+      mkdir -p "$suite_dir" && cp "$automated_file" "$cache.$.tmp" && mv -f "$cache.$.tmp" "$cache"
+      rm -f "$cache.$.tmp"
     fi
   fi
+  automated_timed_out=$suite_timed_out
   automated_exit=$(head -n 1 "$automated_file" | sed 's/^exit code: //')
 }
+
+if [ "$role" = setup ]; then
+  run_suite "$suite" $((SECONDS + timeout_s)) false
+  ok=false
+  [ "$automated_exit" != 0 ] || ok=true
+  summary=$(printf '{"ok":%s,"ticket":%s,"step":"%s","role":"setup","elapsed_s":%s,"automated_exit_code":%s,"automated_file":%s,"timed_out":%s}' \
+    "$ok" "$ticket_json" "$step" $((SECONDS - started)) "$(jnum "$automated_exit")" \
+    "$(jstr "$run_dir_rel/$step.automated.txt")" "$automated_timed_out")
+  printf '%s\n' "$summary" > "$summary_file"
+  printf '%s\n' "$summary"
+  $ok && exit 0 || exit 1
+fi
 
 if [ "$role" = suite ]; then
   run_suite "$suite" $((SECONDS + suite_timeout_s))

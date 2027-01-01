@@ -28,6 +28,8 @@ bash "$here/recovery-tests.sh" > "$tmp/recovery-tests.txt" 2>&1 &
 recovery_pid=$!
 bash "$here/merge-tests.sh" > "$tmp/merge-tests.txt" 2>&1 &
 merge_pid=$!
+bash "$here/worktree-prep-tests.sh" > "$tmp/worktree-prep-tests.txt" 2>&1 &
+prep_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -532,6 +534,13 @@ cat "$tmp/merge-tests.txt"
 printf '\n'
 out=$(tail -n 1 "$tmp/merge-tests.txt")
 expect "the merge tests all pass"        is "$rc" 0
+
+wait "$prep_pid"; rc=$?
+printf '\n'
+cat "$tmp/worktree-prep-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/worktree-prep-tests.txt")
+expect "the worktree prep tests all pass" is "$rc" 0
 
 rc=$scheduler_rc
 printf '\n'

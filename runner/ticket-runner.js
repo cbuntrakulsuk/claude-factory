@@ -14,7 +14,10 @@
 // 1 refused or not started, 2 bad usage.
 //
 // The runner works on branch factory/<ticket>, in the git worktree .factory/worktrees/<ticket>, made from
-// the work branch: --branch, or else the one the main folder is on. It runs implement, then review and test
+// the work branch: --branch, or else the one the main folder is on. Before the implement step it copies
+// the files in worktree_copy, runs worktree_setup (blocking with its output if that fails or times out)
+// and gives the worktree its own FACTORY_PORT, kept in state.json and passed to every step and suite. It
+// runs implement, then review and test
 // (settings: mode, review_and_test), each with run-step.sh, which also ends a step's processes. What a script can't decide
 // it asks the `runner` engine (see judgments.js). It never asks the user anything:
 //   - What the checks find goes into a fix step, and then into a check of what was fixed (max_fix_rounds).
@@ -53,6 +56,7 @@ const path = require('path');
 const locks = require('./process-lock.js');
 const judgments = require('./judgments.js');
 const { reportText } = require('./report.js');
+const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
   mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
   needsMergeReview, findBash, spawnBash } = require('./common.js');
@@ -207,7 +211,7 @@ async function work(at, branch, answer, warning) {
     } catch (e) { return refuse({ refused: 'setup', problem: e.message, how_to_clear: [] }); }
 
     const state = { version: 1, ticket: at.ticket, title: '', status: 'running', step: 'prepare', warning,
-      work_branch: workBranch, base, branch: at.branch, worktree: slashes(at.worktree), commit: null,
+      work_branch: workBranch, base, branch: at.branch, worktree: slashes(at.worktree), port: null, commit: null,
       mode: settings.mode, level: null, level_reason: null, escalated: false, tested: null, test_reason: null,
       suite: null, suite_failures: [], suite_old_failures: [], suite_reason: null, steps: [], summary: [], what_to_test: [], needs_human: [],
       implement_session: null, fix_rounds: 0, fix_base: null, fix_problems: null, to_test: [], passed: [], review_problems: [], test_failures: [],
@@ -379,6 +383,10 @@ async function mergeFix(at, kind, given, answer) {
     try { settings = loadSettings(at.main); findBash(); } catch (e) { return no(e.message); }
 
     const save = saver(at, state);
+    if (!state.port && fs.existsSync(at.worktree)) {
+      state.port = claimPort(at.main, at.ticket, at.worktree);
+      save({ port: state.port });
+    }
     const uncommitted = uncommittedIn(at, save);
     const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
     if (fresh) state.merge_tries = 0; // asked for again after the last tries
@@ -576,6 +584,12 @@ async function takeThrough(at, settings, state, save, lock, log) {
   ignoredFolder(path.dirname(at.worktree));
   gitOrFail(at.main, 'worktree', 'add', '-b', at.branch, at.worktree, state.base);
   log(`worktree ${state.worktree}`);
+  const port = claimPort(at.main, at.ticket, at.worktree);
+  save({ port });
+  log(`port ${port}`);
+  copyIgnored({ main: at.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log });
+  save({});
+  await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log, env: portEnv(port) });
 
   const suite = settings.test_command;
   const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
@@ -898,7 +912,7 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
   const output = fs.openSync(file('runner.txt'), 'w');
   let ended;
   try {
-    const child = spawnBash(args, { cwd: at.worktree, stdio: ['ignore', output, output] });
+    const child = spawnBash(args, { cwd: at.worktree, env: state.port ? portEnv(state.port) : process.env, stdio: ['ignore', output, output] });
     ended = new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); });
     ended.catch(() => {}); // it is awaited below
     if (child.pid) lock.addStep(name, child.pid);
