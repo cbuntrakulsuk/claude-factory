@@ -118,6 +118,7 @@ expect "only old ones: nothing new"      is "$(state 31 's.merge.status')" clean
 printf 'FAKE_MODE=credit\n' > "$tmp/answers/judge-failures.sh"
 run merge-fix 31 failures merge-5 "$work"; ended 31
 expect "no engine left: says so"         is "$(state 31 's.merge.status+" "+s.merge.out_of_usage.engine')" "out_of_usage sonnet"
+rm -rf "$runs/engines-out" # the project's other runners would switch too; the next tickets here are fresh
 run merge-fix 32 failures merge-1 "$work"
 expect "a ticket that isn't done is refused" has "$out" 'ticket #32 is not done'
 

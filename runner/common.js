@@ -4,8 +4,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
+const { promisify } = require('util');
 const locks = require('./process-lock.js');
+const execFileP = promisify(execFile);
 
 const WINDOWS = process.platform === 'win32';
 const slashes = (p) => p.replace(/\\/g, '/');
@@ -17,6 +19,17 @@ function run(command, args, { raw = false, ...options } = {}) {
   return { ok: r.status === 0, out: raw ? out : out.trim(), err: (r.error ? r.error.message : r.stderr || '').trim() };
 }
 const git = (folder, ...args) => run('git', ['-C', folder, ...args]);
+// gh without blocking the event loop: the scheduler asks while runners work.
+async function ghAsync(main, ...args) {
+  const bin = process.env.FACTORY_GH_BIN || 'gh';
+  const options = { cwd: main, timeout: 15000, windowsHide: true, maxBuffer: 1 << 26 };
+  try {
+    const r = await (bin.endsWith('.js') ? execFileP(process.execPath, [bin, ...args], options) : execFileP(bin, args, options));
+    return r.stdout.trim();
+  } catch (e) {
+    throw new Error(lastLines(e.stderr || e.stdout || e.code?.toString() || 'gh timed out', 2));
+  }
+}
 function gitOrFail(folder, ...args) {
   const r = git(folder, ...args);
   if (!r.ok) throw new Error(`git ${args.slice(0, 2).join(' ')} failed: ${lastLines(r.err, 3)}`);
@@ -234,6 +247,6 @@ function spawnBash(args, options) {
   return spawn(bash, args.map(quote), { ...options, argv0: quote(bash), windowsVerbatimArguments: true, windowsHide: true });
 }
 
-module.exports = { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places,
+module.exports = { WINDOWS, Blocked, slashes, run, git, ghAsync, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places,
   ignoredFolder, withoutSecrets, mainFolder, idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
   needsMergeReview, findBash, spawnBash };

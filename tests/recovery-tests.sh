@@ -255,17 +255,9 @@ run "{\"mode\":\"light\",$levels}" 121 122 124 161
 run "{\"mode\":\"full\",$levels}" 123
 labels=""
 wait_all
-run '{"mode":"light"}' 131 132 142 162 165
+run '{"mode":"light"}' 131 132 162
 run '{"mode":"full"}' 133 163
 run '{"mode":"full","review_and_test":"sequential"}' 164
-run '{"mode":"full","roles":{"reviewer":"opus"}}' 148
-run '{"mode":"light","fallback":{"sonnet":"haiku"}}' 141 149
-run '{"mode":"light","fallback":{"sonnet":"haiku","haiku":"sonnet"}}' 143
-run '{"mode":"light","fallback":{"sonnet":"opus"}}' 144
-run '{"mode":"light","rate_limit_wait_seconds":1}' 145
-run '{"mode":"light","fallback":{"sonnet":"haiku"},"rate_limit_retries":1,"rate_limit_wait_seconds":1}' 146
-run '{"mode":"auto","roles":{"runner":"opus"}}' 147
-run '{"mode":"light","roles":{"implementer":"haiku"},"fallback":{"haiku":"opus","sonnet":"haiku"}}' 150
 run '{"mode":"light"}' 166 167
 labels='{"name":"factory:simple"}'
 run "{\"mode\":\"light\",$levels}" 168
@@ -273,6 +265,20 @@ labels=""
 run '{"mode":"full","review_and_test":"parallel"}' 170
 run '{"mode":"light","max_fix_rounds":0}' 169
 wait_all
+# The runners below reach an engine out of usage, which is shared with the project's other runners;
+# run them one at a time, clearing what they recorded before the next.
+isolated() { rm -rf "$runs/engines-out"; run "$@"; wait_all; rm -rf "$runs/engines-out"; }
+isolated '{"mode":"light"}' 142
+isolated '{"mode":"light"}' 165
+isolated '{"mode":"full","roles":{"reviewer":"opus"}}' 148
+isolated '{"mode":"light","fallback":{"sonnet":"haiku"}}' 141
+isolated '{"mode":"light","fallback":{"sonnet":"haiku"}}' 149
+isolated '{"mode":"light","fallback":{"sonnet":"haiku","haiku":"sonnet"}}' 143
+isolated '{"mode":"light","fallback":{"sonnet":"opus"}}' 144
+isolated '{"mode":"light","rate_limit_wait_seconds":1}' 145
+isolated '{"mode":"light","fallback":{"sonnet":"haiku"},"rate_limit_retries":1,"rate_limit_wait_seconds":1}' 146
+isolated '{"mode":"auto","roles":{"runner":"opus"}}' 147
+isolated '{"mode":"light","roles":{"implementer":"haiku"},"fallback":{"haiku":"opus","sonnet":"haiku"}}' 150
 
 echo "A fix round"
 expect "fix, then both checks again"     is "$(ran 101)" 'failures-1,fix-1,implement,review-1,review-2,test-1,test-2'

@@ -192,7 +192,7 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `test_command` | `null` | The project's automated test command. When set, the runner runs it once after each implement or fix step that commits, and before each test step, reusing the result at the same commit. Workers never run the full suite themselves: implementers run only the tests for what they changed, and new failures (compared with the suite at the step's starting commit, or the known failures in project.md) go to a fix round. |
 | `worktree_setup` | `null` | A command run once in each new ticket worktree before the implement step, such as `"npm ci"`. If it fails or runs longer than `timeout_minutes.setup`, the ticket is blocked with its output. |
 | `worktree_copy` | `[]` | Files and folders relative to the repository root, e.g. `[".env", "assets/music/*.ogg"]`. Only regular files ignored by Git in both checkouts are copied. Links, Git pathspec magic and Factory's runs and worktrees folders are excluded. Missing paths appear in the report. |
-| `max_parallel_tickets` | `2` | Most tickets that may run at once. Set `1` for a project that can't run twice at once, such as a heavy Unity project. The scheduler still runs one ticket at a time for now. |
+| `max_parallel_tickets` | `2` | Most tickets that may run at once, each in its own worktree. Set `1` for a project that can't run twice at once, such as a heavy Unity project. Merges still happen one at a time. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |
@@ -290,11 +290,20 @@ It handles failures as `/factory:run` does, without asking anyone:
 
 ```sh
 node <plugin>/runner/scheduler.js queue 412 413
+node <plugin>/runner/scheduler.js queue --wait 413:412:src/audio.js 412 413
 ```
 
 This queues the tickets, as one command, for the branch you are on, and returns. A scheduler in the background
-runs them one at a time as above, and merges each one that passes into that branch. `/factory:run` doesn't use
-it yet.
+runs them as above, up to `max_parallel_tickets` at once, each in its own worktree, and merges each one that
+passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
+
+- **Order**: a ticket starts only after every ticket its **Blocked by** section (or GitHub blocking link)
+  names has merged, from a work branch that contains it. A ticket whose blocker is blocked keeps waiting,
+  and one whose blocker is open and not queued isn't started; the board says which. `--wait
+  <ticket>:<other>:<files>` adds the same kind of wait between two queued tickets, with the reason that both
+  change the same part of `<files>` (comma-separated); it can be repeated.
+- **Side by side**: tickets that start together get the same starting commit, so they don't see each other's
+  changes while they work. Merges wait their turn.
 
 - **Merging**: your work branch is brought into the ticket's branch, in the ticket's worktree, and
   `test_command` runs there. Then the work branch moves forward to exactly the commit that was tested, also
@@ -309,11 +318,15 @@ it yet.
   and the work branch stays unchanged. These tries are separate from `max_fix_rounds`. If you fix it in
   the ticket's worktree and commit, `queue` that ticket again. Its merge gets two fresh tries, including
   a review of any pending resolution before the runner makes further changes.
-- **Out of usage**, with no `fallback` left: no other ticket is started. `scheduler.js resume` goes on.
+- **Out of usage**: when one runner finds an engine out of usage it is recorded for the project, and the
+  other runners switch to their `fallback` on their next step. With no `fallback` left the ticket ends as
+  `out_of_usage`, no new ticket is started, and `scheduler.js resume` goes on; any request lets the engines
+  be tried again.
 - **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
   Commit or move them, then run `scheduler.js resume`.
 - **The board**, `.factory/runs/status/board.json`, lists every ticket with its command, state (`waiting`,
-  `running`, `merging`, `merged`, `blocked`, `out_of_usage`), step, and what it waits for.
+  `running`, `merging`, `merged`, `blocked`, `out_of_usage`), step, what blocks it (`blocked_by`), and what
+  it waits for (`waits_for.why`).
 - A merged ticket's worktree is removed, and its branch `factory/<ticket>` is kept. If the worktree can't be
   removed yet, that is tried again later.
 - The scheduler ends when nothing can go on. If it was ended early, `queue` or `resume` starts one that
@@ -349,6 +362,7 @@ it yet.
   status/board.json              scheduler: every ticket and command
   requests/                      scheduler: what it was asked and hasn't done yet
   ports.json                     each live worktree's FACTORY_PORT
+  engines-out/<engine>.json      engines found out of usage across the runners, cleared by a request
   <ticket>/worktree-setup.*      worktree_setup's output and summary, when one is set
   scheduler.lock, scheduler.log  scheduler: its process id and start time while it runs, and what it did
   report.md                      with shutdown: the final report

@@ -1,21 +1,9 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const execFile = require('util').promisify(require('child_process').execFile);
-const { places, readJson, slashes, loadSettings, withoutSecrets, lastLines } = require('./common.js');
+const { places, readJson, slashes, loadSettings, withoutSecrets, ghAsync: gh } = require('./common.js');
 const { writeWhole } = require('./process-lock.js');
 const { docs, report } = require('./command-report.js');
-
-async function gh(main, ...args) {
-  const bin = process.env.FACTORY_GH_BIN || 'gh';
-  const options = { cwd: main, timeout: 15000, windowsHide: true, maxBuffer: 1 << 26 };
-  try {
-    const r = await (bin.endsWith('.js') ? execFile(process.execPath, [bin, ...args], options) : execFile(bin, args, options));
-    return r.stdout.trim();
-  } catch (e) {
-    throw new Error(lastLines(e.stderr || e.stdout || e.code?.toString() || 'gh timed out', 2));
-  }
-}
 
 // Retry the whole operation, including checking whether a lost response hid a success.
 async function attempt(record, name, action) {

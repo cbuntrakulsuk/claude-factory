@@ -9,6 +9,7 @@ const argv = process.argv.slice(2);
 let left = argv[0] === '--again' ? 40 : 1;
 if (left > 1) argv.shift();
 const [file, command, ...args] = argv;
+try { fs.appendFileSync(file + '.pids', process.pid + '\n'); } catch { /* the folder may be gone */ }
 const start = () => {
   if (command && left-- > 0) require('child_process').spawn(command, args, { stdio: 'ignore', windowsHide: true });
 };

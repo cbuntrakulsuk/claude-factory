@@ -2,7 +2,7 @@
 // ticket-runner.js: take one ticket from its issue to a short report, in the background.
 //
 // Usage (from the project's main folder):
-//   node ticket-runner.js start <ticket> [--branch <work branch>]
+//   node ticket-runner.js start <ticket> [--branch <work branch>] [--base <commit>]
 //   node ticket-runner.js merge-fix <ticket> failures <step> <work commit>     (for the scheduler, see below)
 //   node ticket-runner.js merge-fix <ticket> conflict <work commit>            (for the scheduler, see below)
 //
@@ -14,7 +14,9 @@
 // 1 refused or not started, 2 bad usage.
 //
 // The runner works on branch factory/<ticket>, in the git worktree .factory/worktrees/<ticket>, made from
-// the work branch: --branch, or else the one the main folder is on. Before the implement step it copies
+// the work branch: --branch, or else the one the main folder is on. --base starts it from that commit of
+// the work branch instead of its current tip (so two runners started together see the same base).
+// Before the implement step it copies
 // the files in worktree_copy, runs worktree_setup (blocking with its output if that fails or times out)
 // and gives the worktree its own FACTORY_PORT, kept in state.json and passed to every step and suite. It
 // runs implement, then review and test
@@ -22,7 +24,8 @@
 // it asks the `runner` engine (see judgments.js). It never asks the user anything:
 //   - What the checks find goes into a fix step, and then into a check of what was fixed (max_fix_rounds).
 //   - A step that fails is run once more. A simple ticket can move to the complex engines, once.
-//   - A rate limit is waited out. An engine out of usage gives way to its `fallback`.
+//   - A rate limit is waited out. An engine out of usage gives way to its `fallback`, and is recorded for
+//     the project's other runners (see engine-usage.js), which switch on their next step.
 //   - Files a step leaves uncommitted are stashed, and named in the report.
 // It ends as done, as blocked, or as out_of_usage when no fallback is left, which can go on later. It only
 // reads from GitHub, and never merges or removes its worktree or branch.
@@ -55,6 +58,7 @@ const fs = require('fs');
 const path = require('path');
 const locks = require('./process-lock.js');
 const judgments = require('./judgments.js');
+const engineUsage = require('./engine-usage.js');
 const { reportText } = require('./report.js');
 const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
@@ -188,7 +192,7 @@ const saver = (at, state) => (changes) => {
   locks.writeWhole(at.state, withoutSecrets(JSON.stringify(state, null, 2)) + '\n');
 };
 
-async function work(at, branch, answer, warning) {
+async function work(at, branch, answer, warning, baseOverride = null) {
   const log = logTo(at.log);
   const refuse = (refusal) => {
     log(`refused: ${refusal.problem}`);
@@ -206,8 +210,13 @@ async function work(at, branch, answer, warning) {
       settings = loadSettings(at.main);
       workBranch = branch || git(at.main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
       if (!workBranch) throw new Error('the main folder is not on a branch; switch to the work branch first');
-      base = git(at.main, 'rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}^{commit}`).out;
-      if (!base) throw new Error(`there is no branch ${workBranch} with a commit`);
+      if (baseOverride) {
+        base = git(at.main, 'rev-parse', '--verify', '--quiet', `${baseOverride}^{commit}`).out;
+        if (!base) throw new Error(`there is no commit ${baseOverride} to start from`);
+      } else {
+        base = git(at.main, 'rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}^{commit}`).out;
+        if (!base) throw new Error(`there is no branch ${workBranch} with a commit`);
+      }
     } catch (e) { return refuse({ refused: 'setup', problem: e.message, how_to_clear: [] }); }
 
     const state = { version: 1, ticket: at.ticket, title: '', status: 'running', step: 'prepare', warning,
@@ -770,6 +779,21 @@ function foundText(state) {
     ...(state.suite_failures.length ? [`AUTOMATED: new failures: ${state.suite_failures.join('; ')}`] : [])])}\n`;
 }
 
+// Brings in what the project's other runners found out of usage, so this runner switches on its next step.
+function syncSharedOut(at, state, save, step, log) {
+  let shared;
+  try { shared = engineUsage.sharedOut(at.main); } catch { return; }
+  const missing = Object.keys(shared).filter((engine) => !state.engines_out.some((o) => o.engine === engine));
+  if (!missing.length) return;
+  const engines_out = [...state.engines_out];
+  for (const engine of missing) {
+    const record = shared[engine];
+    engines_out.push({ engine, step, why: record.why || null, next: null });
+    log(`${engine} ran out of usage in another runner${record.why ? `: ${record.why}` : ''}`);
+  }
+  save({ engines_out });
+}
+
 // The engine for a step: the role's, or when that is out of usage its fallback. Only the `fallback` setting
 // names one, so a step never moves to opus, or any other engine, that the user didn't choose for it.
 function engineLeft(settings, state, role, step) {
@@ -869,6 +893,7 @@ async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinis
   const { at, settings, state, save, name, log } = rest;
   let earlier = null, waits = 0, waitedFor = null;
   for (let used = 1; ;) {
+    syncSharedOut(at, state, save, name, log);
     const engine = engineLeft(settings, state, roleSetting, name);
     if (engine !== waitedFor) [waits, waitedFor] = [0, engine];
     const result = await runStep({ ...rest, engine, resume, task: task + (from && !resume ? cutOff(at, from) : '') });
@@ -888,6 +913,9 @@ async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinis
         save({ engines_out: [...state.engines_out, { engine, step: name, why: result.why, next: null }] });
         log(`${engine} is out of usage: ${result.why}`);
       }
+      try {
+        engineUsage.markOut(at.main, engine, { why: result.why, step: name, ticket: at.ticket });
+      } catch (e) { log(`could not record ${engine} as out of usage for the other runners: ${e.message}`); }
       continue;
     }
     if (result.status === 'ok') {
@@ -967,8 +995,19 @@ const isMergeFix = (args) => {
   return (args[0] === 'failures' && args.length === 3 && /^merge-\d+$/.test(args[1]) && isSha(args[2])) ||
     (args[0] === 'conflict' && args.length === 2 && isSha(args[1]));
 };
-if (command === 'start' && ticket && (!rest.length || (rest.length === 2 && rest[0] === '--branch' && rest[1]))) {
-  printAnswer(start(ticket, 'start', ...rest.slice(1)), 'Not started');
+function startArgs(args) {
+  const opts = { branch: null, base: null };
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i], value = args[i + 1];
+    if (value === undefined) return null;
+    if (flag === '--branch' && value) opts.branch = value;
+    else if (flag === '--base' && isSha(value)) opts.base = value;
+    else return null;
+  }
+  return opts;
+}
+if (command === 'start' && ticket && startArgs(rest)) {
+  printAnswer(start(ticket, 'start', ...rest), 'Not started');
 } else if (command === 'merge-fix' && ticket && isMergeFix(rest)) {
   printAnswer(start(ticket, 'merge-fix', ...rest), 'Not fixed');
 } else if (command === '_run' && ticket && rest.length > 1) {
@@ -977,7 +1016,13 @@ if (command === 'start' && ticket && (!rest.length || (rest.length === 2 && rest
   const at = places(process.cwd(), ticket);
   const answer = answerer(answerFile);
   const warning = outliveWarning(`${answerFile}.job`, 'runner');
-  (job === 'merge-fix' ? mergeFix(at, given[0], given.slice(1), answer) : work(at, given[0], answer, warning)).catch((e) => {
+  let run;
+  try {
+    const opts = job === 'merge-fix' ? null : startArgs(given);
+    if (job !== 'merge-fix' && !opts) throw new Error('bad start options');
+    run = job === 'merge-fix' ? mergeFix(at, given[0], given.slice(1), answer) : work(at, opts.branch, answer, warning, opts.base);
+  } catch (e) { run = Promise.reject(e); }
+  run.catch((e) => {
     fs.appendFileSync(at.log, withoutSecrets(`${new Date().toISOString()} ${e.stack}\n`));
     if (!answer.done) answer({ ok: false, ticket, refused: 'setup', problem: e.message, how_to_clear: [] });
     process.exitCode = 1;

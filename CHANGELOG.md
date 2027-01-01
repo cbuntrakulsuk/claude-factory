@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The scheduler runs queued tickets side by side, up to `max_parallel_tickets` (default 2; set it to 1
+  to run one after another). Tickets started together share the same starting commit, so they don't see
+  each other's changes, and merges still happen one at a time. A ticket waits until every ticket its
+  **Blocked by** section or GitHub blocking link names has merged, and starts from the branch that has
+  them; a ticket whose blocker is blocked keeps waiting, and one whose blocker is open and not queued
+  isn't started, each saying why on the board. `scheduler.js queue --wait <ticket>:<other>:<files>` adds
+  a wait between queued tickets that change the same part of a file, with that reason on the board. When
+  an engine runs out of usage in one runner the others switch to their fallback on their next step; a
+  request lets engines be tried again. Tests cover two runners at once on Windows, and force-killing a
+  runner repeatedly while several tickets run: its worker and everything it started end, and the others
+  keep running.
 - Each new ticket worktree is prepared before the implement step. `worktree_setup` runs once in it
   (blocking the ticket with its output if it fails or runs longer than `timeout_minutes.setup`);
   `worktree_copy` copies the named git-ignored files in without ever committing them, naming missing

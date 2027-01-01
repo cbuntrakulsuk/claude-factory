@@ -87,6 +87,7 @@ case "${FAKE_MODE:-success}" in
   tree|busy)
     # Native programs (node) at each place a worker's can be: its own child, behind a script, and
     # behind a script that a native program's shell runs, as `npm run dev` is under claude.exe.
+    if [ -r "/proc/$$/winpid" ]; then cat "/proc/$$/winpid" > "$out/worker.pid"; else echo $$ > "$out/worker.pid"; fi
     here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
     # shellcheck disable=SC2016
     printf 'node "$1" "$2"\ntrue\n' > "$out/script.sh"
