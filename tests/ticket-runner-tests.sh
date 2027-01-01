@@ -40,6 +40,13 @@ on_step() { [ "$(state "$1" 's.step')" = "$2" ] && [ -f "$tmp/out/$1-implementer
 settings() { printf '{"roles":{"implementer":{"simple":"nope","complex":"local"}},"mode":"%s","review_and_test":"%s","allow":{"test":["Bash(it'"'"'s *:*)"]},"test_command":%s}\n' \
   "$1" "$2" "$3" > "$main/.factory/config.json"; }
 ticket() { printf '{"number":%s,"title":"Ticket %s","body":"Do the thing.\\n\\n- [ ] It works"%s}\n' "$1" "$1" "${2-}" > "$tmp/gh/$1.json"; }
+# The warning start gives when nothing but this computer itself is in the way.
+can_leave=yes
+if $on_windows; then
+  can_leave=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here/windows-check.ps1" -CanLeave | tr -d '\r')
+  printf 'Can a process leave every job on this computer: %s\n' "$can_leave"
+fi
+warned_rightly() { if [ "$can_leave" = yes ]; then has "$1" '"warning":null'; else has "$1" 'may end the runner'; fi; }
 git_main() { git -C "$main" "$@"; }
 
 git_main init -q
@@ -93,6 +100,7 @@ printf '{"number":10,"title":"The plan","body":"The parent spec text"}\n' > "$tm
 ticket 12; ticket 13; ticket 14; ticket 15; ticket 16; ticket 17; ticket 18; ticket 19
 secret="only-in-the-session-$$"
 set -m
+# shellcheck disable=SC2030
 ( cd "$main" && export OPENCODE_API_KEY="$secret" CLAUDE_CONFIG_DIR="$tmp/session config" PATH="$tmp/session bin:$PATH"
   bash -c 'node "$1" start 11 > "$2.part" 2>"$3"; mv "$2.part" "$2"; sleep 300' _ "$runner" "$tmp/start-11.txt" "$tmp/stderr.txt" ) &
 session=$!
@@ -175,10 +183,11 @@ expect "branch: refused"                 has "$out" '"refused":"branch"'
 expect "...says it has commits"          has "$out" "with 1 commit your current branch doesn't have"
 git_main branch -m factory/11 kept/11
 
+# shellcheck disable=SC2031
 export OPENCODE_API_KEY=test-key-0000
 echo "Modes, and failures that end as blocked"
 settings light parallel "$suite"; start 12
-expect "no warning when it can outlive"  has "$out" '"warning":null'
+expect "warns only if it can't outlive"  warned_rightly "$out"
 settings auto sequential "$suite"
 { cat "$tmp/answers/reviewer.sh"; echo 'answer="VERDICT: FAIL
 PROBLEMS:
@@ -254,7 +263,7 @@ if $on_windows; then
     out=$(cat "$tmp/job-$2.txt")
   }
   in_job yes 19 "$tmp/job-19.txt"
-  expect "may leave: no warning"         has "$out" '"warning":null'
+  expect "may leave: warns only if an outer job holds it" warned_rightly "$out"
   touch "$tmp/answers/19.go"; wait_done 19
   expect "...and it finishes after that" is "$(state 19 's.status')" "done"
   ticket 20; in_job no 20 "$runs/20/report.md"
