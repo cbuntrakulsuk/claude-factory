@@ -66,9 +66,9 @@ function gate(at) {
   return { settled, open,
     close() {
       locks.writeWhole(at.gate, 'closing\n');
-      if (settled()) return true;
-      open();
-      return false;
+      let ready = false;
+      try { ready = settled(); } finally { if (!ready) open(); }
+      return ready;
     },
     merged() { locks.writeWhole(at.gate, 'merged\n'); } };
 }

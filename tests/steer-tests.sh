@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for directions given while a ticket runs. run-tests.sh runs this too; on its own:
-# bash tests/steer-tests.sh [work|checks|rounds|merge|conflict|usage|next]. Without a part, all run side by side, each in a project of
+# bash tests/steer-tests.sh [work|checks|rounds|late|merge|conflict|again|baseline|repair|usage|next]. Without a part, all run side by side, each in a project of
 # its own. No model calls (see fake-claude.sh) and no GitHub (see fake-gh.js).
 # The fake workers give the directions themselves, so each one comes at an exact moment.
 
@@ -11,7 +11,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
 if [ -z "$part" ]; then
   mkdir -p "$here/.tmp-steer"
-  parts='work checks rounds merge conflict usage next'
+  parts='work checks rounds late merge conflict again baseline repair usage next'
   for p in $parts; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-steer/$p.txt" 2>&1 & pids="${pids-} $!"; done
   rc=0; for pid in $pids; do wait "$pid" || rc=1; done
   for p in $parts; do cat "$here/.tmp-steer/$p.txt"; done
@@ -161,21 +161,21 @@ if [ "$part" = rounds ]; then
   finish
 fi
 
-if [ "$part" = merge ] || [ "$part" = conflict ]; then
-  # The suite gives the first one for 71, in its worktree after the merge: after every check, and before the work
+case "$part" in merge|conflict|again|baseline|repair)
+  # The suite gives the one for 71 and 73, in its worktree after the merge: after every check, and before the work
   # branch moves. 72's comes during its conflict fix.
   cat > "$main/suite.sh" <<'S'
 ticket=$(git symbolic-ref --short HEAD 2>/dev/null); ticket=${ticket#factory/}
-if [ "$ticket" = 71 ] && [ ! -f "$FAKE_OUT/71-suite.json" ] && [ "$(git log --oneline | wc -l)" -gt 2 ] && git rev-parse -q --verify HEAD^2 > /dev/null; then
-  (cd "$FAKE_MAIN" && echo "make it blue" | node "$FAKE_DIRECTIONS" add 71) > "$FAKE_OUT/71-suite.json"
+if { [ "$ticket" = 71 ] || [ "$ticket" = 73 ]; } && [ ! -f "$FAKE_OUT/$ticket-suite.json" ] && git rev-parse -q --verify HEAD^2 > /dev/null; then
+  (cd "$FAKE_MAIN" && echo "make it blue" | node "$FAKE_DIRECTIONS" add "$ticket") > "$FAKE_OUT/$ticket-suite.json"
 fi
-exit 0
+[ ! -f broken.txt ] || { echo "test X failed"; exit 1; }
 S
   echo one > "$main/shared.txt"
   git_main add suite.sh shared.txt; git_main commit -qm suite
   settings 0 '"bash suite.sh"'
-  issue 71 72
-fi
+  issue 71 72 73 74 75
+esac
 
 if [ "$part" = merge ]; then
   echo "A direction after the checks passed"
@@ -214,6 +214,112 @@ S
     "implement review-1 test-1 fix-merge-1 review-merge-1 fix-directions-1 review-2 test-2"
   expect "the conflict's review isn't held to it" not_given 72 reviewer 2 "make it loud"
   expect "the fix step has it"             given 72 implementer 3 "make it loud"
+  finish
+fi
+
+if [ "$part" = again ]; then
+  echo "A direction after the fix rounds were used up"
+  settings 1 '"bash suite.sh"'
+  answers 73 implementer <<'S'
+if [ "$call" = 1 ]; then (cd "$FAKE_MAIN" && echo x > other.txt && git add other.txt && git commit -qm other); fi
+S
+  fails 73 reviewer 1 "[bug] a.js:1 it is shut"; fails 73 reviewer 3 "[bug] a.js:1 it is not blue"; answers 73 reviewer < /dev/null
+  queue queue 73; idle
+  expect "gets fix rounds of its own"      is "$(ticket 73 t.state) $(steps 73)" \
+    "merged implement review-1 fix-1 review-2 test-1 fix-directions-1 review-3 fix-2 review-4 test-2"
+  finish
+fi
+
+if [ "$part" = baseline ]; then
+  echo "A direction during a conflict fix, when the work branch's own suite fails"
+  answers 74 implementer <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > shared.txt; git add shared.txt; git commit -qm "Shared (#74)"
+  (cd "$FAKE_MAIN" && echo user > shared.txt && echo x > broken.txt && git add shared.txt broken.txt && git commit -qm "user's shared")
+elif git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+  (cd "$FAKE_MAIN" && echo "make it loud" | node "$FAKE_DIRECTIONS" add 74) > /dev/null
+  echo both > shared.txt; git add shared.txt; git commit -q --no-edit
+  answer="SUMMARY: Resolved.
+COMMIT: $(git rev-parse HEAD)"; return
+fi
+S
+  cat > "$tmp/answers/74-judge-failures.sh" <<'S'
+if sed -n '/^BASELINE:/,$p' "$FAKE_OUT/$ticket-judge-failures.stdin.txt" | grep -q 'test X failed'; then
+  structured='{"new_failures":[],"old_failures":["test X"],"reason":"it failed before"}'
+else structured='{"new_failures":["test X"],"old_failures":[],"reason":"nothing to compare with"}'; fi
+S
+  queue queue 74; idle
+  expect "what fails there isn't blamed on the ticket" is "$(ticket 74 t.state) $(state 74 s.fix_rounds)" "merged 0"
+  finish
+fi
+
+if [ "$part" = repair ]; then
+  echo "A direction for a ticket whose merge was blocked"
+  answers 75 implementer <<'S'
+if [ "$call" = 1 ]; then
+  echo ticket > shared.txt; git add shared.txt; git commit -qm "Shared (#75)"
+  (cd "$FAKE_MAIN" && echo user > shared.txt && git add shared.txt && git commit -qm "user's shared")
+elif git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+  echo both > shared.txt; git add shared.txt; git commit -q --no-edit
+  answer="SUMMARY: Resolved.
+COMMIT: $(git rev-parse HEAD)"; return
+fi
+S
+  # The repair is only good enough once the direction is in.
+  answers 75 reviewer <<'S'
+if grep -q 'This is a conflict fix review' "$FAKE_OUT/$ticket-reviewer.stdin.txt" && ! grep -q '^## Directions from the user$' "$FAKE_OUT/$ticket-reviewer.stdin.txt"; then
+  answer="VERDICT: FAIL
+PROBLEMS:
+- [bug] shared.txt:1 a side was dropped"; return
+fi
+S
+  queue queue 75; idle
+  expect "it is blocked"                   is "$(ticket 75 t.state)" blocked
+  before=$(steps 75)
+  (cd "$main" && echo "keep both sides" | node "$FAKE_DIRECTIONS" add 75) > /dev/null
+  queue queue 75; idle
+  out=$(steps 75)
+  expect "the direction comes first, then the repair's review" is "${out#"$before "}" "fix-directions-1 review-2 test-2 review-merge-0"
+  expect "...and it is merged"             is "$(ticket 75 t.state)" merged
+  finish
+fi
+
+if [ "$part" = late ]; then
+  issue 101 102 103 104 105
+  nothing='answer="SUMMARY: Nothing to change.
+COMMIT: $(git rev-parse HEAD)"; return'
+  # configure <mode> <rounds> <test command>, for the ticket that begins next
+  configure() { printf '{"mode":"%s","review_and_test":"sequential","max_fix_rounds":%s,"test_command":%s,"rate_limit_wait_seconds":0}\n' "$@" > "$main/.factory/config.json"; }
+  configure light 0 '"test ! -f broken.txt"'
+  when 101 implementer 1 "keep the menu"
+  printf 'if [ "$call" = 1 ]; then echo x > broken.txt; git add broken.txt; else %s; fi\n' "$nothing" | answers 101 implementer
+  printf '%s\n' "structured='{\"new_failures\":[\"test X\"],\"old_failures\":[],\"reason\":\"new\"}'" > "$tmp/answers/101-judge-failures.sh"
+  begin 101
+  configure full 1 null
+  when 102 reviewer 1 "drop the second criterion"; fails 102 reviewer 1 "[ticket] two criteria contradict"; answers 102 reviewer < /dev/null
+  printf 'if [ "$call" -gt 1 ]; then %s; fi\n' "$nothing" | answers 102 implementer
+  begin 102
+  configure full 0 null
+  when 103 implementer 1 "make it blue"; when 103 implementer 2 "make it loud"
+  echo 'if [ "$call" = 2 ]; then FAKE_MODE=ratelimit; return; fi' | answers 103 implementer
+  begin 103
+  when 105 implementer 1 "make it blue"
+  echo 'if [ "$call" = 2 ]; then answer="Let me read the files first."; return; fi' | answers 105 implementer
+  begin 105
+  configure auto 0 null
+  when 104 reviewer 1 "add a button"; answers 104 reviewer < /dev/null
+  echo 'structured="{\"tested\":$([ "$call" = 1 ] && echo false || echo true),\"reason\":\"call $call\"}"' > "$tmp/answers/104-judge-testing.sh"
+  begin 104
+  for n in 101 102 103 104 105; do ended "$n"; done
+  echo "Directions that change nothing, come in a wait, or change what the ticket is"
+  expect "a failing suite isn't forgotten" is "$(state 101 's.status+" "+s.suite')" "blocked fail"
+  expect "one can settle a failed check without a commit" is "$(state 102 s.status) $(steps 102)" "done implement review-1 fix-1 review-2 test-1"
+  expect "one that comes in a rate limit wait gets its own step" is "$(state 103 s.status) $(steps 103)" \
+    "done implement fix-directions-1 fix-directions-1 fix-directions-2 review-1 test-1"
+  expect "...and the step before doesn't have it" not_given 103 implementer 3 "make it loud"
+  expect "whether to test it is asked again" is "$(state 104 s.status) $(steps 104)" "done implement review-1 fix-directions-1 review-2 test-1"
+  expect "a worker that just stops is asked to finish" is "$(state 105 s.status) $(steps 105)" \
+    "done implement fix-directions-1 fix-directions-1 review-1 test-1"
   finish
 fi
 
@@ -287,7 +393,9 @@ if [ "$part" = next ]; then
   gate() { node -e 'const d=require(process.argv[1]),c=require(process.argv[2]);console.log(d.gate(c.places(process.argv[3],93)).close())' \
     "$FAKE_DIRECTIONS" "$here/../runner/common.js" "$main"; }
   expect "a merge can't begin with one unapplied" is "$(gate) $([ -e "$runs/93/merge-gate" ] && echo shut || echo open)" "false open"
-  rm "$runs/93/directions.md"
+  rm "$runs/93/directions.md"; mkdir "$runs/93/directions.md"
+  expect "one that can't be read stops the merge, and leaves the gate open" is "$(gate 2>/dev/null) $([ -e "$runs/93/merge-gate" ] && echo shut || echo open)" " open"
+  rmdir "$runs/93/directions.md"
   expect "...and can without"              is "$(gate) $(cat "$runs/93/merge-gate")" "true closing"
   finish
 fi

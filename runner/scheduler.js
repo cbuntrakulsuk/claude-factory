@@ -53,7 +53,7 @@ const locks = require('./process-lock.js');
 const engineUsage = require('./engine-usage.js');
 const { progressLabels, finishCommands } = require('./finish-command.js');
 const { reportText } = require('./report.js');
-const { mergeTicket, removeWorktree, pause } = require('./merge-ticket.js');
+const { mergeTicket, suiteAt, NewDirections, removeWorktree, pause } = require('./merge-ticket.js');
 const { claimPort, portEnv } = require('./worktree-prep.js');
 const directions = require('./directions.js');
 const { WINDOWS, Blocked, slashes, git, ghAsync, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
@@ -775,7 +775,7 @@ class Scheduler {
   }
   end(entry, state, changes) {
     if (state === 'out_of_usage') this.outOfUsage = entry.ticket;
-    delete entry.fresh_tries;
+    if (state !== 'out_of_usage') delete entry.fresh_tries;
     Object.assign(entry, { step: null, waits_for: null, finished: new Date().toISOString() }, changes, { state });
     this.log(`#${entry.ticket} ${state.replace(/_/g, ' ')}${entry.reason ? `: ${entry.reason}` : ''}`);
     this.save();
@@ -889,6 +889,7 @@ class Scheduler {
           if (!e.newDirections) throw e;
           // Other tickets can merge meanwhile.
           this.log(`#${entry.ticket} has new directions, so its runner applies them before it is merged`);
+          await this.baseline(at, state, problems, command);
           await this.runner('start', entry.ticket, '--branch', entry.work_branch, ...(entry.command ? ['--command', entry.command] : []),
             '--new-directions', ...(entry.watching ? ['--watch'] : []));
           if (!await stillDone()) return;
@@ -921,7 +922,10 @@ class Scheduler {
       throw new Blocked(merge.reason, merge.problems || []);
     }
     const fixMerge = (kind, step, work) => this.mergeFix(entry, at, kind, step, work, entry.fresh_tries);
+    const gate = directions.gate(at);
     if (needsMergeReview(at, merge)) {
+      // They may say how to solve it, so they come first, unless git is still in the middle of that merge.
+      if (!gate.settled() && !git(at.worktree, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD').ok) throw new NewDirections();
       await fixMerge(merge.kind, merge.step, merge.work || merge.commit);
     }
     return mergeTicket({ at, workBranch: entry.work_branch, state: { problems }, log: this.log,
@@ -934,7 +938,16 @@ class Scheduler {
       },
       judge: (step, work) => fixMerge('failures', step, work),
       fixConflict: (files, work) => fixMerge('conflict', null, work),
-      gate: directions.gate(at) });
+      gate });
+  }
+
+  // Once a merge brought the work branch in, the runner needs the suite's result there to tell which failures
+  // are new. A failed try leaves it with the one of the ticket's starting commit.
+  async baseline(at, state, problems, command) {
+    const shared = command && git(at.worktree, 'merge-base', `refs/heads/${state.work_branch}`, 'HEAD').out;
+    if (!shared || git(at.worktree, 'merge-base', '--is-ancestor', shared, state.base).ok ||
+      fs.existsSync(path.join(at.runs, 'suite', `${shared}.txt`))) return;
+    await suiteAt(at, shared, () => this.suite(at, command), { problems }, this.log);
   }
 
   async suite(at, command) {

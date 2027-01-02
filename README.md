@@ -307,10 +307,12 @@ While a ticket runs, a new direction applies from its next step, and the command
   toward `max_fix_rounds`.
 - **During a review or test**: once that ends. If the checks fail, the next fix round gets it along with what
   they found. If no round is left, it gets its own step, along with what they found.
-- **After the checks passed**: a fix step and new checks before the ticket is merged.
+- **After the checks passed**: a fix step and new checks before the ticket is merged, with fix rounds of their
+  own.
 - **After the merge**: no step gets it, and the command says so.
 
-Reviews and tests get a direction once a fix step has had it. `state.json` has the directions each step was
+With `mode` `auto`, a ticket that wasn't to be tested is judged again after such a step. Reviews and tests get
+a direction once a fix step has had it. `state.json` has the directions each step was
 given under `directions_given`, and the ones in the work under `directions_applied`. Editing a direction in
 the file makes it a new one.
 

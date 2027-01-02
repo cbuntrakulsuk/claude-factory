@@ -16,8 +16,9 @@ chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
 # These have their own scratch folders, so they run beside the tests here. Their output is at the end.
-# The scheduler's start many at once, so they wait for the worktree tests, which check how fast things end.
+# The scheduler's and the steer tests start many at once, so they wait for the worktree tests, which check how fast things end.
 { bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1; echo "$?" > "$tmp/worktree-rc.txt"
+  bash "$here/steer-tests.sh" > "$tmp/steer-tests.txt" 2>&1; echo "$?" > "$tmp/steer-rc.txt"
   bash "$here/scheduler-tests.sh" > "$tmp/scheduler-tests.txt" 2>&1; } &
 scheduler_pid=$!
 bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
@@ -32,8 +33,6 @@ bash "$here/worktree-prep-tests.sh" > "$tmp/worktree-prep-tests.txt" 2>&1 &
 prep_pid=$!
 bash "$here/directions-tests.sh" > "$tmp/directions-tests.txt" 2>&1 &
 directions_pid=$!
-bash "$here/steer-tests.sh" > "$tmp/steer-tests.txt" 2>&1 &
-steer_pid=$!
 
 pass=0 fail=0
 expect() { # expect <description> <command...>
@@ -577,7 +576,7 @@ printf '\n'
 out=$(tail -n 1 "$tmp/directions-tests.txt")
 expect "the directions tests all pass"   is "$rc" 0
 
-wait "$steer_pid"; rc=$?
+rc=$(cat "$tmp/steer-rc.txt")
 printf '\n'
 cat "$tmp/steer-tests.txt"
 printf '\n'

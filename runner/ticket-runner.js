@@ -259,8 +259,12 @@ async function work(at, { branch, base: baseOverride, command, resume, redirect,
     const save = saver(at, state);
     locks.remove(at.report);
     if (!resume) locks.remove(at.gate); // an earlier run's
-    // Its merge starts over after this, with tries of its own.
-    if (redirect) Object.assign(state, { merge: null, merge_tries: 0, step: 'directions' });
+    // Its merge starts over after this, with tries of its own, and so do its fix rounds. A repair of the merge
+    // that no review has passed yet is still to be reviewed then.
+    if (redirect) {
+      Object.assign(state, { fix_rounds_before: state.fix_rounds, step: 'directions' },
+        needsMergeReview(at, state.merge) ? {} : { merge: null, merge_tries: 0 });
+    }
     save({ ...(state.mode !== settings.mode ? { tested: null } : {}),
       command, watching: watch, mode: settings.mode, status: 'running', pid: process.pid,
       reason: null, finished: null, out_of_usage: null });
@@ -304,17 +308,21 @@ const MAX_MERGE_TRIES = 2;
 
 // What is wrong with the result of an implement or fix step that began at the commit `from`: null, or why
 // it isn't finished and what to ask its worker.
-// mayBeNone: changing nothing is an answer too, such as to a direction that is followed already.
+// mayBeNone: changing nothing is an answer too, such as to a direction that is followed already, when the
+// worker says so by naming the last commit.
 function uncommittedIn(at, save, mayBeNone = false) {
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   return (from) => (result) => {
     const now = head(), on = git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out;
     const said = (/\b[0-9a-f]{7,40}\b/.exec(result.section('COMMIT')[0] || '') || [])[0];
     if (on !== at.branch) throw new Blocked(`${result.name} left the worktree on ${on || 'no branch'} instead of ${at.branch}`);
-    if (now === from && mayBeNone && !leftovers(at).length) return null;
+    const named = !!said && now.startsWith(said);
+    if (now === from && mayBeNone && named && !leftovers(at).length) return null;
+    if (now === from && mayBeNone) return { why: 'ended without a commit', ask: 'You ended without committing. Finish the work and commit it, then end with the\n' +
+      `final message. If nothing has to change, end with the whole final message again, with COMMIT: ${now}\n` };
     if (now === from) return { why: 'ended without a commit', ask: 'You ended without committing. Finish and commit the ticket, then end with the final message.\n' };
     save({ commit: now });
-    return said && now.startsWith(said) ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`, usable: true,
+    return named ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`, usable: true,
       ask: `Your final message's COMMIT line doesn't name this branch's last commit, ${now}. Commit anything of yours that isn't yet, then ` +
         'end with the whole final message again (SUMMARY / WHAT TO TEST / NOTES / COMMIT).\n' };
   };
@@ -689,7 +697,9 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
 
   // Settles state.suite from a step's run of it. suite_commit is the commit it ran at: a merge that adds
   // nothing keeps it, so the runner knows the result was judged already.
-  const settleSuite = async (summary) => {
+  // from: the commit that step began at. Without a new one the suite didn't run, and its last result stands.
+  const settleSuite = async (summary, from = null) => {
+    if (from && gitOrFail(at.worktree, 'rev-parse', 'HEAD') === from) return undefined;
     const suite = suiteResult(summary), atCommit = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
     if (suite !== 'fail') return save({ suite, suite_commit: atCommit(), suite_failures: [], suite_old_failures: [], suite_reason: suite === 'pass' ? 'every test passed' : null });
     save({ ...(await judgments.failures(judge, { baseline, output: readText(summary.automated_file), outputFile: summary.automated_file })), suite_commit: atCommit() });
@@ -742,13 +752,13 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     } else save({ suite: 'not run (no test command)' });
   }
 
-  if (state.tested == null) {
+  const decideTesting = async () => {
     save({ step: 'testing' });
     save(await judgments.testing(judge, settings, withDirections(), { whatToTest: state.test_material || state.what_to_test,
       changed: gitOrFail(at.worktree, 'diff', '--name-only', `${state.base}..HEAD`) }));
-  }
-  const { tested } = state;
-  log(`tested: ${tested} (${state.test_reason})`);
+    log(`tested: ${state.tested} (${state.test_reason})`);
+  };
+  if (state.tested == null) await decideTesting();
 
   // One fix step. A fix round: everything the checks found, and any new directions. With directed, a step
   // for new directions, which isn't a round; it gets what the checks found only if that is still open.
@@ -760,14 +770,15 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     const name = directed ? `fix-directions-${number}` : `fix-${round}`;
     const from = resumed ? state.fix_from || state.fix_base : head();
     const open = !directed || !!state.check?.failed;
-    const news = newDirections(pending());
-    const found = [...(open ? [foundText(state)] : []), ...(news ? [news] : [])].join('\n');
+    // Read once: one that comes while this step waits or runs again gets a step that names it.
+    const list = directions.readDirections(at), news = list.filter((d) => !state.directions_applied.includes(d.id));
+    const found = [...(open ? [foundText(state)] : []), ...(news.length ? [newDirections(news)] : [])].join('\n');
     const problems = (open ? 'The checks found problems. Fix all of them, commit, and end with the final message\n' +
       '(SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed.\n\n'
       : 'The user gave new directions for this ticket. Apply them, commit, and end with the final message\n' +
       '(SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed. The branch can have commits\n' +
-      'you didn\'t make. If the work already does what the directions ask, change nothing: say so in SUMMARY, and name\n' +
-      'the branch\'s last commit under COMMIT.\n\n') + found;
+      'you didn\'t make.\n\n') + (news.length ? 'If nothing has to change for this, change nothing: say so in SUMMARY, and name the branch\'s last commit\n' +
+      'under COMMIT.\n\n' : '') + found;
     const fresh = `${ticketText}\nBASE: ${state.base}\n\n${problems}`;
     // The next review covers every fix since the last one.
     const earlier = resumed ? state.fix_earlier || '' : state.fix_unreviewed ? `${state.fix_problems}\n` : '';
@@ -777,13 +788,13 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     const session = fixer ? null : state.implement_session;
     const takeOver = 'Another worker implemented this ticket and tried to fix it, but the checks still fail. You are taking over.\n' +
       `Read the ticket, the diff (\`git diff ${state.base}..HEAD\`) and the code it touches, then fix the problems below.\n\n`;
-    const count = open ? whatFailed(state).length : 0, asked = pending().length;
+    const count = open ? whatFailed(state).length : 0, asked = news.length;
     save({ step: name, fix_rounds: round, direction_fixes: number, fix_directed: directed, fix_from: from, fix_base: base, fix_earlier: earlier,
       fix_problems: earlier + found, fix_pending: 'work' });
     let fixed;
     try {
       fixed = await step(name, 'fix', fixer ? 'fixer' : 'implementer', session ? problems : (fixer ? takeOver : '') + fresh,
-        suiteFrom(from), { resume: session, fresh, from, unfinished: open ? uncommitted(from) : uncommittedIn(at, save, true)(from) });
+        suiteFrom(from), { resume: session, fresh, from, given: list, unfinished: uncommittedIn(at, save, !!news.length)(from) });
     } catch (e) {
       if (e instanceof Blocked) e.problems = whatFailed(state);
       if (!open || !(e instanceof StepFailed) || head() !== from || !e.unfinished) throw e;
@@ -795,10 +806,12 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     tried(`${name} on ${fixed.engine}, for ${[...(open ? [many(count, 'problem')] : []), ...(asked ? [many(asked, 'new direction')] : [])].join(' and ')}`);
     const steps = fixed.section('WHAT TO TEST').map(item);
     const { failed, ...check } = state.check || {}; // what failed is fixed, as far as is known
-    save({ ...appliedBy(fixed), fix_pending: 'suite', fix_unreviewed: true, ...(failed ? { check } : {}), notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...steps],
+    // What they changed may need a test after all.
+    const again = asked && !state.tested ? { tested: null } : {};
+    save({ ...appliedBy(fixed), ...again, fix_pending: 'suite', fix_unreviewed: true, ...(failed ? { check } : {}), notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...steps],
       to_test: [...state.to_test, ...steps] });
     stashLeftovers(at, state, name, log);
-    if (suite) await settleSuite(fixed.summary);
+    if (suite) await settleSuite(fixed.summary, from);
     save({ fix_pending: null });
     return true;
   };
@@ -807,7 +820,7 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
   const fixAgain = async (failed, reviewName) => {
     let directed = false;
     do {
-      const rounds = state.fix_rounds;
+      const rounds = state.fix_rounds - (state.fix_rounds_before || 0);
       if (rounds >= settings.max_fix_rounds) {
         // What the user just said may be about these very problems, so it is tried before giving up.
         if (!directed && pending().length) {
@@ -827,7 +840,7 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     const summary = readJson(path.join(at.folder, `${name}.summary.json`));
     if (suite) {
       if (!summary) throw new Blocked('the completed fix step has no saved summary');
-      await settleSuite(summary);
+      await settleSuite(summary, state.fix_from);
     }
     save({ fix_pending: null });
   } else if (state.fix_pending === 'work' && !await fix({ resumed: true })) {
@@ -854,6 +867,8 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
 
   for (let round = state.check?.round || state.fix_rounds + 1; ; round++) {
     while (pending().length) await fix({ directed: true });
+    if (state.tested == null) await decideTesting();
+    const { tested } = state;
     save({ check: { tests, round } });
     const reviewName = `review-${round}`;
     const errors = [], failed = []; // steps that gave no result, and checks that failed
@@ -1019,21 +1034,22 @@ function startOver(at, state, save, log) {
 // StepFailed. A rate limit is waited out, and an engine out of usage gives way to its fallback; neither
 // counts as a failure.
 //   resume      the session it goes on in; fresh: its task when that session is gone
+//   given       the user's directions for it; without, they are read for each try
 //   from        implement and fix steps: the commit they began at
 //   unfinished  what is wrong with a result that ended well: null, or { why, ask, usable }, with what to
 //               ask the same session. Without ask the step is run again. usable: the result will do if
 //               it is no better the second time
 //   tries       2, or 1 to leave running it again to the caller
-async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinished = () => null, tries = 2, tried, ...rest }) {
+async function takeStep({ roleSetting, task, resume = null, fresh, from, given: fixed = null, unfinished = () => null, tries = 2, tried, ...rest }) {
   const { at, settings, state, save, name, log } = rest;
-  let earlier = null, waits = 0, waitedFor = null, given = null;
+  let earlier = null, waits = 0, waitedFor = null, given = fixed;
   for (let used = 1; ;) {
     const { local, availableOut } = usageFor(at, state);
     const engine = engineLeft(settings, state, roleSetting, name, availableOut, save, log);
     if (engine !== waitedFor) [waits, waitedFor] = [0, engine];
     // Work steps get every direction there is. The others get those that are in the work, so that a review
     // doesn't fail over one that is still to come. A worker asked to finish gets what it had.
-    if (!(earlier && resume)) given = directionsFor(at, state, rest.role, rest.name);
+    if (!fixed && !(earlier && resume)) given = directionsFor(at, state, rest.role, rest.name);
     const result = await runStep({ ...rest, engine, resume, given, task: task + (from && !resume ? cutOff(at, from) : '') });
     result.directions = given.map((d) => d.id);
     let why, ask = null;

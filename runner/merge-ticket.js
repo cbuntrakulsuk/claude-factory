@@ -84,10 +84,7 @@ async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixCon
       if (ran.code !== 0) {
         if (!comparable(work, commit)) { // so that what already fails on the work branch isn't taken for new
           log(`the suite has no result at ${work} yet, so it runs there too`);
-          stashLeftovers(at, state, 'merge', log);
-          gitOrFail(at.worktree, 'checkout', '--quiet', '--detach', work);
-          const baseline = await runSuite();
-          tidy(at, work, state, log);
+          const baseline = await suiteAt(at, work, runSuite, state, log);
           if (baseline.commit !== work) throw new Blocked(`the suite ran at ${baseline.commit} instead of ${work}`);
           if (!fs.existsSync(path.join(at.runs, 'suite', `${work}.txt`))) {
             throw new Blocked(`the test suite ${baseline.code === 124 ? 'ran out of time' : `ended with exit code ${baseline.code}`} at ${work}, ` +
@@ -107,6 +104,15 @@ async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixCon
     if (moved) return { commit, suite, old_failures: old };
     log(`${workBranch} moved while #${at.ticket} was merged, so its merge starts over`);
   }
+}
+
+// Runs the suite at a commit of the work branch that is in the ticket's branch, which keeps its result.
+async function suiteAt(at, work, runSuite, state, log) {
+  stashLeftovers(at, state, 'merge', log);
+  gitOrFail(at.worktree, 'checkout', '--quiet', '--detach', work);
+  const ran = await runSuite();
+  tidy(at, work, state, log);
+  return ran;
 }
 
 // Ready to merge: on its own branch, without a merge that was cut off or files an earlier suite run left.
@@ -206,4 +212,4 @@ async function removeWorktree(at, { commit, begun, onBegin, state, log }) {
   if (known()) gitOrFail(at.main, 'worktree', 'remove', '--force', at.worktree); // only its record is left
 }
 
-module.exports = { mergeTicket, removeWorktree, pause };
+module.exports = { mergeTicket, suiteAt, NewDirections, removeWorktree, pause };
