@@ -89,6 +89,10 @@ NOTES may also carry these lines, each on its own line, for the orchestrator to 
 
 ## When you are asked to fix
 
+A later message may give new **Directions from the user**. Apply the ones it names, keep to the earlier ones
+they don't change, and stay inside them as you would inside a ticket. If the work already does what they
+ask, change and commit nothing, say so in SUMMARY, and name the branch's last commit under COMMIT.
+
 A later message may list problems a reviewer or tester found. Fix exactly those, plus anything they
 directly break. If a listed problem disagrees with a direction
 from the user, fix it in a way that keeps the direction, such as correcting a test that expects the old

@@ -1,6 +1,6 @@
 ---
 name: run
-description: "Start GitHub tickets in the background factory, or say how they are going. Use when the user asks to start, work on, continue or queue an issue (\"let's start on #123\", \"also start #130\", \"start 123 and 124, skip testing\"), or asks how the factory's tickets are going (\"how's #123 doing?\"). Don't use it when they only talk about an issue: what it says, whether it is a good idea, planning, editing or reviewing it."
+description: "Start GitHub tickets in the background factory, or say how they are going. Use when the user asks to start, work on, continue or queue an issue (\"let's start on #123\", \"also start #130\", \"start 123 and 124, skip testing\"), gives a direction for a ticket the factory is running (\"tell #123 to use the blue one\"), or asks how the factory's tickets are going (\"how's #123 doing?\"). Don't use it when they only talk about an issue: what it says, whether it is a good idea, planning, editing or reviewing it."
 ---
 
 Queue the work from the project's main checkout. Let the scheduler run the tickets. Read its JSON
@@ -14,6 +14,9 @@ Go by the user's own message:
   Anything they added about how to do the work is a direction: save it (**Directions**) before **Hand off**.
 - **They asked in conversation to start, work on or continue tickets**: turn their words into arguments
   (**Plain words**), then give **The ticket read** before queuing.
+- **They said how a ticket that is already queued or running should be done**, such as "make #123's button
+  blue after all": follow **Directions** only. It queues nothing. If they don't say which ticket and more
+  than one fits, ask.
 - **They asked how things are going**: follow **Status** only. It starts nothing.
 - **Anything else**, such as "what does #123 say?" or "is #123 worth doing?": answer it and start
   nothing. If you can't tell whether they want it started, ask.
@@ -74,8 +77,9 @@ receipt. Still ask what preflight needs to ask.
 ## Directions
 
 A direction is what the user says about how a ticket should be done. Every implement, fix, review and test
-step gets the ticket's directions, and they win over the ticket where the two disagree. Save each one
-before you queue its ticket, from the main checkout, with the Bash tool:
+step gets the ticket's directions, and they win over the ticket where the two disagree. Save each one as
+soon as the user gives it: before you queue its ticket, or at any time while it runs. Do it from the main
+checkout, with the Bash tool:
 
 ```sh
 node "${CLAUDE_PLUGIN_ROOT}/runner/directions.js" add <n> <<'END_OF_DIRECTION'
@@ -83,6 +87,10 @@ node "${CLAUDE_PLUGIN_ROOT}/runner/directions.js" add <n> <<'END_OF_DIRECTION'
 END_OF_DIRECTION
 ```
 
+- It prints which step gets the direction. Tell the user that in your reply, from `says`: for example, "#123
+  gets a fix step for it once review-1 ends". Such a step doesn't use up a fix round.
+- When `next_step` is null, no step will get it. Say why, from `says`. For a ticket that is merged already,
+  say so, and don't queue it again or start a fix yourself.
 - Use the user's own words, exactly. Don't summarize, correct or translate them. Leave out only what isn't
   about the work, such as "go" or "skip testing".
 - If the words only make sense in this conversation, such as "yes, the second one", keep them and add what
@@ -99,13 +107,12 @@ tickets have directions, new or saved earlier.
 
 Look each named ticket up with the command under **Status** before the ticket read:
 
-- **Waiting, running or merging**: it is already queued. Say where it is, and don't queue it again. If it
-  hasn't started, save a direction as usual. If it has, a direction may come too late for its implement
-  step, so say that instead of saving it.
-- **Out of usage**: queuing it goes on from where it stopped. A direction is saved as usual, but only the
-  steps still to come get it. Say so if its implement step is over.
+- **Waiting, running or merging**: it is already queued. Say where it is, and don't queue it again. A direction
+  is saved as usual, and applies from the ticket's next step.
+- **Out of usage**: queuing it goes on from where it stopped. A direction is saved as usual, and
+  gets a fix step if its implement step is over.
 - **Blocked**, and `status` in `.factory/runs/<n>/state.json` is `done`: only its merge failed. Queuing it
-  tries the merge again and does no new work, so a direction won't be included. Say so instead of saving it.
+  tries the merge again. A direction is saved as usual, and applied before that merge.
 - **Blocked** otherwise: it can't be continued, only started over, and queuing is refused while its old
   worktree or branch is there. Say why it was blocked (`reason`), and that its worktree
   `.factory/worktrees/<n>` and branch `factory/<n>` have to be moved or removed first. Look at what they

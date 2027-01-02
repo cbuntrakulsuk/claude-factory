@@ -28,9 +28,13 @@
 //     the project's other runners (see engine-usage.js), which switch on their next step.
 //   - Files a step leaves uncommitted are stashed, and named in the report.
 // What the user said about the ticket (directions.md, see directions.js) goes to every step, and to
-// the judgments of the ticket's level and whether to test it.
+// the judgments of the ticket's level and whether to test it. One that comes during or after the implement
+// step gets a fix step of its own (fix-directions-<n>), which isn't a fix round, or joins the next round.
 // It ends as done, as blocked, or as out_of_usage when no fallback is left, which can go on later. It only
 // reads from GitHub, and never merges or removes its worktree or branch.
+//
+// start --new-directions: the scheduler found directions that came after a done ticket's checks passed. The
+// runner goes on in the ticket's worktree with a fix step for them and the usual checks, and is done again.
 //
 // merge-fix: the scheduler hit a problem merging the work branch into a done ticket's branch, in the
 // ticket's worktree. failures: the suite failed there after the merge; <step> is that run of it
@@ -62,7 +66,7 @@ const locks = require('./process-lock.js');
 const judgments = require('./judgments.js');
 const engineUsage = require('./engine-usage.js');
 const { reportText } = require('./report.js');
-const { directionsText } = require('./directions.js');
+const directions = require('./directions.js');
 const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
   mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, commandSettings, leftovers, stashLeftovers,
@@ -195,7 +199,7 @@ const saver = (at, state) => (changes) => {
   locks.writeWhole(at.state, withoutSecrets(JSON.stringify(state, null, 2)) + '\n');
 };
 
-async function work(at, { branch, base: baseOverride, command, resume, watch, rerun }, answer, warning) {
+async function work(at, { branch, base: baseOverride, command, resume, redirect, watch, rerun }, answer, warning) {
   const log = logTo(at.log);
   const refuse = (refusal) => {
     log(`refused: ${refusal.problem}`);
@@ -210,8 +214,9 @@ async function work(at, { branch, base: baseOverride, command, resume, watch, re
     let settings, workBranch, base;
     try {
       if (resume) {
-        if (previous?.status !== 'out_of_usage' || previous.ticket !== at.ticket ||
-            (previous.command && previous.command !== command) ||
+        // A done ticket that is queued again for its merge belongs to another command then.
+        if (previous?.status !== (redirect ? 'done' : 'out_of_usage') || previous.ticket !== at.ticket ||
+            (!redirect && previous.command && previous.command !== command) ||
             git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out !== at.branch ||
             !git(at.worktree, 'merge-base', '--is-ancestor', previous.base, 'HEAD').ok) {
           const left = leftoverRefusal(at);
@@ -246,10 +251,16 @@ async function work(at, { branch, base: baseOverride, command, resume, watch, re
       work_branch: workBranch, base, branch: at.branch, worktree: slashes(at.worktree), port: null, commit: null,
       mode: settings.mode, level: null, level_reason: null, escalated: false, tested: null, test_reason: null,
       suite: null, suite_failures: [], suite_old_failures: [], suite_reason: null, steps: [], summary: [], what_to_test: [], needs_human: [],
-      implement_session: null, fix_rounds: 0, fix_base: null, fix_problems: null, to_test: [], passed: [], review_problems: [], test_failures: [],
+      implement_session: null, fix_rounds: 0, fix_base: null, fix_problems: null, directions_applied: [], directions_given: {}, direction_fixes: 0, to_test: [], passed: [], review_problems: [], test_failures: [],
       tried: [], engines_out: [], out_of_usage: null, merge: null, merge_tries: 0, notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
+    if (!state.directions_applied) { // a state from before directions could be given during a run
+      Object.assign(state, { direction_fixes: 0, directions_applied: state.implemented_step ? directions.readDirections(at).map((d) => d.id) : [] });
+    }
     const save = saver(at, state);
     locks.remove(at.report);
+    if (!resume) locks.remove(at.gate); // an earlier run's
+    // Its merge starts over after this, with tries of its own.
+    if (redirect) Object.assign(state, { merge: null, merge_tries: 0, step: 'directions' });
     save({ ...(state.mode !== settings.mode ? { tested: null } : {}),
       command, watching: watch, mode: settings.mode, status: 'running', pid: process.pid,
       reason: null, finished: null, out_of_usage: null });
@@ -272,7 +283,10 @@ async function work(at, { branch, base: baseOverride, command, resume, watch, re
       } else {
         if (!(e instanceof Blocked)) log(e.stack);
         try { stashLeftovers(at, state, 'blocked', log); } catch { /* there is no worktree */ }
-        end = { status: 'blocked', reason: e.message, problems: [...(e.problems || []), ...state.problems] };
+        let late = 0;
+        try { late = state.implemented_step ? directions.pending(at, state).length : 0; } catch { /* that is the reason */ }
+        end = { status: 'blocked', reason: e.message, problems: [...(e.problems || []),
+          ...(late ? [`${late} of your directions came too late to be applied. Saved in ${slashes(at.directions)}.`] : []), ...state.problems] };
       }
     }
     if (end.status !== 'done') { // a step that failed may have committed
@@ -290,12 +304,14 @@ const MAX_MERGE_TRIES = 2;
 
 // What is wrong with the result of an implement or fix step that began at the commit `from`: null, or why
 // it isn't finished and what to ask its worker.
-function uncommittedIn(at, save) {
+// mayBeNone: changing nothing is an answer too, such as to a direction that is followed already.
+function uncommittedIn(at, save, mayBeNone = false) {
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   return (from) => (result) => {
     const now = head(), on = git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out;
     const said = (/\b[0-9a-f]{7,40}\b/.exec(result.section('COMMIT')[0] || '') || [])[0];
     if (on !== at.branch) throw new Blocked(`${result.name} left the worktree on ${on || 'no branch'} instead of ${at.branch}`);
+    if (now === from && mayBeNone && !leftovers(at).length) return null;
     if (now === from) return { why: 'ended without a commit', ask: 'You ended without committing. Finish and commit the ticket, then end with the final message.\n' };
     save({ commit: now });
     return said && now.startsWith(said) ? null : { why: `reported ${said ? `commit ${said}` : 'no commit'}, but the branch is at ${now}`, usable: true,
@@ -662,7 +678,11 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
   const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
   // The suite's result at the ticket's starting commit, when one was kept, tells which failures are new.
   // It is copied to the ticket's folder, as a worker may not read outside that and its worktree.
-  const baseline = readText(path.join(at.runs, 'suite', `${state.base}.txt`)) || null;
+  // Once a merge brought the work branch in, what fails there isn't new either.
+  const kept = (sha) => readText(path.join(at.runs, 'suite', `${sha}.txt`)) || null;
+  const shared = git(at.worktree, 'merge-base', `refs/heads/${state.work_branch}`, 'HEAD').out;
+  const broughtIn = shared && !git(at.worktree, 'merge-base', '--is-ancestor', shared, state.base).ok;
+  const baseline = (broughtIn && kept(shared)) || kept(state.base);
   const baselineFile = path.join(at.folder, 'baseline.automated.txt');
   locks.remove(baselineFile);
   if (baseline !== null) fs.writeFileSync(baselineFile, baseline);
@@ -676,7 +696,7 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     return log(`suite: ${state.suite} (${state.suite_reason})`);
   };
 
-  const withDirections = () => ({ ...ticket, body: ticket.body + directionsText(at) });
+  const withDirections = () => ({ ...ticket, body: ticket.body + directions.directionsText(directions.readDirections(at)) });
   if (!state.level_reason) {
     save({ step: 'level' });
     save(await judgments.level(judge, settings, withDirections()));
@@ -686,6 +706,8 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
   const suiteFrom = (sha) => (suite ? ['--suite', suite, '--suite-from', sha] : []);
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   const uncommitted = uncommittedIn(at, save);
+  const appliedBy = (done) => ({ directions_applied: [...new Set([...state.directions_applied, ...done.directions])] });
+  const pending = () => directions.pending(at, state);
 
   const implement = (name) => step(name, 'implement', 'implementer', ticketText, suiteFrom(state.base),
     { from: state.base, unfinished: uncommitted(state.base) });
@@ -707,7 +729,7 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     }
     const testMaterial = done.section('WHAT TO TEST');
     const whatToTest = testMaterial.map(item);
-    save({ implemented_step: done.name, implement_session: done.summary.session_id, summary: done.section('SUMMARY'),
+    save({ ...appliedBy(done), implemented_step: done.name, implement_session: done.summary.session_id, summary: done.section('SUMMARY'),
       notes: done.section('NOTES'), test_material: testMaterial, what_to_test: whatToTest, to_test: whatToTest });
     stashLeftovers(at, state, 'implement', log);
   }
@@ -728,34 +750,52 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
   const { tested } = state;
   log(`tested: ${tested} (${state.test_reason})`);
 
-  // One fix round: everything the checks found, in one step.
-  const fix = async (pending = false) => {
-    const round = pending ? state.fix_rounds : state.fix_rounds + 1;
-    const name = `fix-${round}`, from = pending ? state.fix_base : head();
-    const found = foundText(state), problems = 'The checks found problems. Fix all of them, commit, and end with the final message\n' +
-      '(SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed.\n\n' + found;
+  // One fix step. A fix round: everything the checks found, and any new directions. With directed, a step
+  // for new directions, which isn't a round; it gets what the checks found only if that is still open.
+  // resumed: the one that was cut off.
+  const fix = async ({ directed = false, resumed = false } = {}) => {
+    if (resumed) directed = !!state.fix_directed;
+    const round = state.fix_rounds + (directed || resumed ? 0 : 1);
+    const number = state.direction_fixes + (directed && !resumed ? 1 : 0);
+    const name = directed ? `fix-directions-${number}` : `fix-${round}`;
+    const from = resumed ? state.fix_from || state.fix_base : head();
+    const open = !directed || !!state.check?.failed;
+    const news = newDirections(pending());
+    const found = [...(open ? [foundText(state)] : []), ...(news ? [news] : [])].join('\n');
+    const problems = (open ? 'The checks found problems. Fix all of them, commit, and end with the final message\n' +
+      '(SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed.\n\n'
+      : 'The user gave new directions for this ticket. Apply them, commit, and end with the final message\n' +
+      '(SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed. The branch can have commits\n' +
+      'you didn\'t make. If the work already does what the directions ask, change nothing: say so in SUMMARY, and name\n' +
+      'the branch\'s last commit under COMMIT.\n\n') + found;
     const fresh = `${ticketText}\nBASE: ${state.base}\n\n${problems}`;
+    // The next review covers every fix since the last one.
+    const earlier = resumed ? state.fix_earlier || '' : state.fix_unreviewed ? `${state.fix_problems}\n` : '';
+    const base = resumed || state.fix_unreviewed ? state.fix_base : from;
     // The first fix goes on in the implementer's session. Later ones go to the fixer, when one is set.
-    const fixer = round > 1 && (settings.roles || {}).fixer;
+    const fixer = !directed && round > 1 && (settings.roles || {}).fixer;
     const session = fixer ? null : state.implement_session;
     const takeOver = 'Another worker implemented this ticket and tried to fix it, but the checks still fail. You are taking over.\n' +
       `Read the ticket, the diff (\`git diff ${state.base}..HEAD\`) and the code it touches, then fix the problems below.\n\n`;
-    const count = state.review_problems.length + state.test_failures.length + state.suite_failures.length;
-    save({ step: name, fix_rounds: round, fix_base: from, fix_problems: found, fix_pending: 'work' });
+    const count = open ? whatFailed(state).length : 0, asked = pending().length;
+    save({ step: name, fix_rounds: round, direction_fixes: number, fix_directed: directed, fix_from: from, fix_base: base, fix_earlier: earlier,
+      fix_problems: earlier + found, fix_pending: 'work' });
     let fixed;
     try {
       fixed = await step(name, 'fix', fixer ? 'fixer' : 'implementer', session ? problems : (fixer ? takeOver : '') + fresh,
-        suiteFrom(from), { resume: session, fresh, from, unfinished: uncommitted(from) });
+        suiteFrom(from), { resume: session, fresh, from, unfinished: open ? uncommitted(from) : uncommittedIn(at, save, true)(from) });
     } catch (e) {
       if (e instanceof Blocked) e.problems = whatFailed(state);
-      if (!(e instanceof StepFailed) || head() !== from || !e.unfinished) throw e;
+      if (!open || !(e instanceof StepFailed) || head() !== from || !e.unfinished) throw e;
       tried(e.message);
       save({ fix_pending: null });
       return false; // nothing changed, so there is nothing to check again
     }
-    tried(`${name} on ${fixed.engine}, for ${count} problem${count === 1 ? '' : 's'}`);
+    const many = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+    tried(`${name} on ${fixed.engine}, for ${[...(open ? [many(count, 'problem')] : []), ...(asked ? [many(asked, 'new direction')] : [])].join(' and ')}`);
     const steps = fixed.section('WHAT TO TEST').map(item);
-    save({ fix_pending: 'suite', notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...steps],
+    const { failed, ...check } = state.check || {}; // what failed is fixed, as far as is known
+    save({ ...appliedBy(fixed), fix_pending: 'suite', fix_unreviewed: true, ...(failed ? { check } : {}), notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...steps],
       to_test: [...state.to_test, ...steps] });
     stashLeftovers(at, state, name, log);
     if (suite) await settleSuite(fixed.summary);
@@ -765,9 +805,15 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
 
   // Fixes until one changes something, or blocks the ticket when no fix round is left.
   const fixAgain = async (failed, reviewName) => {
+    let directed = false;
     do {
       const rounds = state.fix_rounds;
       if (rounds >= settings.max_fix_rounds) {
+        // What the user just said may be about these very problems, so it is tried before giving up.
+        if (!directed && pending().length) {
+          directed = true;
+          if (await fix({ directed })) return;
+        }
         throw new Blocked(`${failed.join('; ')}${rounds ? `, after ${rounds} fix round${rounds > 1 ? 's' : ''}` : ''}`, whatFailed(state));
       }
       if (state.level === 'simple' && rounds && state.review_problems.length) escalate(`${reviewName} failed after a fix round`);
@@ -777,13 +823,14 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
   // A review covers the whole ticket the first time, then only the last fix. A test covers the whole list
   // the first time it runs, then what failed and what fixes changed.
   if (state.fix_pending === 'suite') {
-    const summary = readJson(path.join(at.folder, `fix-${state.fix_rounds}.summary.json`));
+    const name = state.fix_directed ? `fix-directions-${state.direction_fixes}` : `fix-${state.fix_rounds}`;
+    const summary = readJson(path.join(at.folder, `${name}.summary.json`));
     if (suite) {
       if (!summary) throw new Blocked('the completed fix step has no saved summary');
       await settleSuite(summary);
     }
     save({ fix_pending: null });
-  } else if (state.fix_pending === 'work' && !await fix(true)) {
+  } else if (state.fix_pending === 'work' && !await fix({ resumed: true })) {
     // A review of no changes could pass, and the problems would be merged with the ticket.
     log('The resumed fix made no changes');
     await fixAgain(state.check?.failed || ['the checks failed'], `review-${state.fix_rounds}`);
@@ -793,7 +840,7 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
   const review = (round) => step(`review-${round}`, 'review', 'reviewer', round === 1
     ? `${ticketText}${parentText}\nBASE: ${state.base}\nReview the commits BASE..HEAD.\n`
     : `${ticketText}\nBASE: ${state.fix_base}\nThis is a fix review. The commits BASE..HEAD were meant to fix these problems:\n\n${
-      state.fix_problems}`, [], { unfinished: noVerdict });
+      state.fix_problems}${head() === state.fix_base ? NOTHING_CHANGED : ''}`, [], { unfinished: noVerdict });
   const test = () => step(`test-${++tests}`, 'test', 'tester',
     `Ticket #${at.ticket}: ${ticket.title}. Commits BASE..HEAD, BASE = ${state.base}.\n\n` +
     `WHAT TO TEST:\n${state.to_test.map((s, i) => `${i + 1}. ${s}`).join('\n') || '(nothing besides the automated tests)'}\n` +
@@ -805,7 +852,8 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
       slashes(baselineFile)}. A failure that is also in there was there before this ticket: treat it as a known failure.\n` : ''), suite ? ['--pretest', suite] : [],
     { unfinished: noVerdict });
 
-  for (let round = state.fix_rounds + 1; ; round++) {
+  for (let round = state.check?.round || state.fix_rounds + 1; ; round++) {
+    while (pending().length) await fix({ directed: true });
     save({ check: { tests, round } });
     const reviewName = `review-${round}`;
     const errors = [], failed = []; // steps that gave no result, and checks that failed
@@ -834,17 +882,29 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     }
     save(found);
     if (state.suite === 'fail') failed.push('the test suite fails');
-    if (ticketWrong) throw new Blocked(`the ticket is wrong: ${ticketWrong}`, whatFailed(state));
+    // A direction that came meanwhile wins over the ticket, so it may settle that.
+    if (ticketWrong && !pending().length) throw new Blocked(`the ticket is wrong: ${ticketWrong}`, whatFailed(state));
     const out = errors.find((e) => e.outOfUsage);
     if (out) throw out;
     if (errors.length) throw new Blocked(errors.map((e) => e.message).join('; '), whatFailed(state));
-    if (!failed.length) return;
-    save({ check: { tests, round: round + 1, failed } });
+    save({ fix_unreviewed: false, check: { tests, round: round + 1, ...(failed.length ? { failed } : {}) } });
+    if (!failed.length) {
+      if (pending().length) continue; // they came during the checks
+      return;
+    }
     tried(`${failed.join(', ')}: ${whatFailed(state)[0]}`);
     await fixAgain(failed, reviewName);
   }
 }
 
+const NOTHING_CHANGED = '\nThere are no commits: the worker says the work does this already. Check in the code that it does, and report\n' +
+  'what it doesn\'t do as a **spec** problem.\n';
+// How a fix step and its review are told which directions are new. Their words are in the task's own section.
+function newDirections(list) {
+  if (!list.length) return '';
+  return `New directions from the user, which are under **Directions from the user** in this task:\n${
+    bullets(list.map((d) => (d.dated ? `the one of ${d.dated}` : 'what stands above the first dated one')))}\n`;
+}
 const bullets = (lines) => lines.map((l) => `- ${l}`).join('\n') || 'none';
 const whatFailed = (state) => [...state.review_problems, ...state.test_failures, ...state.suite_failures];
 // What the last checks found, as a fix step and its review get it.
@@ -966,12 +1026,16 @@ function startOver(at, state, save, log) {
 //   tries       2, or 1 to leave running it again to the caller
 async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinished = () => null, tries = 2, tried, ...rest }) {
   const { at, settings, state, save, name, log } = rest;
-  let earlier = null, waits = 0, waitedFor = null;
+  let earlier = null, waits = 0, waitedFor = null, given = null;
   for (let used = 1; ;) {
     const { local, availableOut } = usageFor(at, state);
     const engine = engineLeft(settings, state, roleSetting, name, availableOut, save, log);
     if (engine !== waitedFor) [waits, waitedFor] = [0, engine];
-    const result = await runStep({ ...rest, engine, resume, task: task + (from && !resume ? cutOff(at, from) : '') });
+    // Work steps get every direction there is. The others get those that are in the work, so that a review
+    // doesn't fail over one that is still to come. A worker asked to finish gets what it had.
+    if (!(earlier && resume)) given = directionsFor(at, state, rest.role, rest.name);
+    const result = await runStep({ ...rest, engine, resume, given, task: task + (from && !resume ? cutOff(at, from) : '') });
+    result.directions = given.map((d) => d.id);
     let why, ask = null;
     if (earlier) { // a worker asked to finish may leave out what it said before
       const now = result.section, before = earlier;
@@ -1020,10 +1084,17 @@ function cutOff(at, from) {
     `(\`git log ${from}..HEAD\`) and its uncommitted files (\`git status\`). Check them, keep what is right, and finish the rest.\n`;
 }
 
-async function runStep({ at, settings, state, save, lock, log, name, role, engine, task, extra, resume }) {
+// A judgment has them in its question already, when it needs them.
+function directionsFor(at, state, role, name) {
+  if (role === 'judge') return [];
+  const work = ['implement', 'fix'].includes(role) && !name.startsWith('fix-merge-');
+  return work ? directions.readDirections(at) : directions.applied(at, state);
+}
+
+async function runStep({ at, settings, state, save, lock, log, name, role, engine, task, extra, resume, given }) {
   const file = (ending) => path.join(at.folder, `${name}.${ending}`);
-  // Read for each step, resumed ones too. A judgment gets them with the ticket, when its question needs that.
-  fs.writeFileSync(file('task.md'), task + (role === 'judge' ? '' : directionsText(at)));
+  fs.writeFileSync(file('task.md'), task + directions.directionsText(given));
+  if (given.length) save({ directions_given: { ...state.directions_given, [name]: given.map((d) => d.id) } });
   locks.remove(file('summary.json'));
   const args = [path.join(__dirname, 'run-step.sh'), '--ticket', String(at.ticket), '--step', name, '--role', role,
     '--engine', engine, '--task', file('task.md'), '--runs-dir', at.runs].map(slashes);
@@ -1085,10 +1156,11 @@ function mergeArgs(args) {
   return valid ? { command, watch, kind: given[0], given: given.slice(1) } : null;
 }
 function startArgs(args) {
-  const opts = { branch: null, base: null, command: null, resume: false, watch: false };
+  const opts = { branch: null, base: null, command: null, resume: false, redirect: false, watch: false };
   for (let i = 0; i < args.length;) {
     const flag = args[i++];
     if (flag === '--resume-run') { opts.resume = true; continue; }
+    if (flag === '--new-directions') { opts.resume = opts.redirect = true; continue; }
     if (flag === '--rerun') { opts.rerun = true; continue; }
     if (flag === '--watch') { opts.watch = true; continue; }
     const value = args[i++];

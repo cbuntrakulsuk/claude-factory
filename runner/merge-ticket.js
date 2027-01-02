@@ -28,6 +28,12 @@ function gitAsync(folder, ...args) {
     child.on('close', (code) => resolve({ ok: code === 0, out: out.trim(), err: err.trim() }));
   });
 }
+// The user gave directions that aren't in the work yet. The ticket's runner applies them, and then the merge
+// starts over.
+class NewDirections extends Error {
+  constructor() { super('there are new directions to apply first'); this.newDirections = true; }
+}
+
 const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const branchOf = (folder) => git(folder, 'symbolic-ref', '--short', '-q', 'HEAD').out;
 const dirty = (folder) => git(folder, 'status', '--porcelain', '--untracked-files=all', '-z').out.split('\0').map((l) => l.replace(/^.{1,2} /, ''));
@@ -41,16 +47,21 @@ const tip = (main, branch) => git(main, 'rev-parse', '--verify', '--quiet', `ref
 //   judge       (step, work commit) => the runner's answer to a failing suite: { status, suite_old_failures };
 //               status fixed means the runner fixed it and the merge starts over, otherwise clean (nothing new)
 //   fixConflict (files, work commit) => brings the work branch in past a conflict the runner fixed
+//   gate        see directions.js. Throws NewDirections while there are some to apply, up to the last moment
 //   progress    (text), the step it is at
 //   state       its problems get what the user should read
-async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixConflict, progress, state, log }) {
+async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixConflict, gate, progress, state, log }) {
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   for (;;) {
     progress('merge');
     const work = tip(at.main, workBranch);
     if (!work) throw new Blocked(`the work branch ${workBranch} is gone`);
     tidy(at, work, state, log);
-    if (git(at.main, 'merge-base', '--is-ancestor', head(), work).ok) return { commit: head(), suite: null, old_failures: [] };
+    if (git(at.main, 'merge-base', '--is-ancestor', head(), work).ok) {
+      gate.merged();
+      return { commit: head(), suite: null, old_failures: [] };
+    }
+    if (!gate.settled()) throw new NewDirections();
     const conflict = await bringIn(at, workBranch, work);
     if (conflict) {
       if (!fixConflict) throw new Blocked(`merging ${workBranch} into ${at.branch} conflicts in ${conflict.files.join(', ')}`);
@@ -90,7 +101,10 @@ async function mergeTicket({ at, workBranch, runSuite, comparable, judge, fixCon
       }
     }
     progress('merge');
-    if (await moveForward(at, workBranch, work, commit)) return { commit, suite, old_failures: old };
+    if (!gate.close()) continue;
+    let moved = false;
+    try { moved = await moveForward(at, workBranch, work, commit); } finally { if (moved) gate.merged(); else gate.open(); }
+    if (moved) return { commit, suite, old_failures: old };
     log(`${workBranch} moved while #${at.ticket} was merged, so its merge starts over`);
   }
 }

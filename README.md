@@ -288,9 +288,9 @@ It handles failures as `/factory:run` does, without asking anyone:
 
 ### Directions
 
-What you say about a ticket before it starts ("use the blue one, leave the menu alone") goes to its
-workers in your own words, and wins over the ticket where the two disagree. In conversation the factory
-saves it for you. By hand, before you start or queue the ticket:
+What you say about a ticket ("use the blue one, leave the menu alone"), before it starts or while it runs,
+goes to its workers in your own words, and wins over the ticket where the two disagree. In conversation the factory
+saves it for you. By hand:
 
 ```sh
 echo "Use the blue one" | node <plugin>/runner/directions.js add 412
@@ -299,6 +299,21 @@ echo "Use the blue one" | node <plugin>/runner/directions.js add 412
 Each direction is added to `.factory/runs/412/directions.md`. Every implement, fix, review and test step
 gets that file, and so do the questions about its level and whether to test it. Nothing of it is posted on
 the issue: if the ticket is blocked, the comment there points to the report instead of giving the reason.
+
+While a ticket runs, a new direction applies from its next step, and the command prints which step that is:
+
+- **Before the implement step starts**: that step gets it.
+- **During or after it**: a fix step of its own, `fix-directions-<n>`, then the usual checks. It doesn't count
+  toward `max_fix_rounds`.
+- **During a review or test**: once that ends. If the checks fail, the next fix round gets it along with what
+  they found. If no round is left, it gets its own step, along with what they found.
+- **After the checks passed**: a fix step and new checks before the ticket is merged.
+- **After the merge**: no step gets it, and the command says so.
+
+Reviews and tests get a direction once a fix step has had it. `state.json` has the directions each step was
+given under `directions_given`, and the ones in the work under `directions_applied`. Editing a direction in
+the file makes it a new one.
+
 Directions stay when the ticket is started again;
 edit or delete the file to change that.
 
@@ -373,6 +388,7 @@ passes into that branch, one merge at a time. `/factory:run` uses this scheduler
   <ticket>/directions.md         what you said about how to do the ticket, in your own words
   <ticket>/baseline.automated.txt  background runner: the suite at the starting commit, when it was kept
   <ticket>/report.md             background runner: the result
+  <ticket>/merge-gate            scheduler: closing while it merges the ticket, then merged
   <ticket>/runner.lock           background runner: its process id and start time, while it runs
   <ticket>/runner.log            background runner: what it did
   <ticket>/merge-<n>.*           scheduler: the suite after a merge

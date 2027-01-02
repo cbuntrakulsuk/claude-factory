@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A direction can be given while a ticket runs, and `directions.js add` says which step gets it. One that comes
+  during or after the implement step gets a fix step of its own (`fix-directions-<n>`) and the usual checks,
+  without using up a fix round. One that comes during a check joins the fix round if that check fails. One
+  that comes after the checks passed is applied before the ticket is merged. `state.json` records the
+  directions each step was given (`directions_given`) and those that are in the work (`directions_applied`).
 - What you say about how a ticket should be done is saved word for word in `.factory/runs/<n>/directions.md`
   (`runner/directions.js add <n>`), and every implement, fix, review and test step gets it under
   **Directions from the user**. A direction wins over the ticket: the reviewer reports an ignored one, and

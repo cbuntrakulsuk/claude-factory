@@ -55,6 +55,7 @@ const { progressLabels, finishCommands } = require('./finish-command.js');
 const { reportText } = require('./report.js');
 const { mergeTicket, removeWorktree, pause } = require('./merge-ticket.js');
 const { claimPort, portEnv } = require('./worktree-prep.js');
+const directions = require('./directions.js');
 const { WINDOWS, Blocked, slashes, git, ghAsync, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
   idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, run, needsMergeReview, findBash, spawnBash } = require('./common.js');
 
@@ -805,11 +806,14 @@ class Scheduler {
     const s = state();
     if (!s || s.status === 'running') throw new Blocked(`its runner ended before it was finished; see ${slashes(at.log)}`);
     entry.report = slashes(at.report);
-    if (s.status !== 'done') {
-      return this.end(entry, s.status, { reason: s.reason, problems: s.problems, worktree: fs.existsSync(at.worktree) ? entry.worktree : null });
-    }
+    if (s.status !== 'done') return this.endUnfinished(entry, at, s);
     Object.assign(entry, { state: 'merging', step: 'merge' });
     this.save();
+  }
+
+  // Its runner ended, but not as done.
+  endUnfinished(entry, at, s) {
+    this.end(entry, s.status, { reason: s.reason, problems: s.problems, worktree: fs.existsSync(at.worktree) ? entry.worktree : null });
   }
 
   // Runs ticket-runner.js, which answers once its runner has the ticket or refused it.
@@ -854,8 +858,22 @@ class Scheduler {
     let state = readJson(at.state);
     if (!state) throw new Blocked(`${slashes(at.state)} can't be read`);
     entry.waits_for = null;
-    await this.untilFree(at, () => {}); // an earlier scheduler may have left a merge-fix at work
-    state = readJson(at.state) || state; // a merge-fix that was still running may have changed it
+    // Waits for the runner. False if the ticket is no longer done, and has ended.
+    const stillDone = async () => {
+      await this.untilFree(at, () => {
+        const s = readJson(at.state);
+        if (!s || s.status !== 'running') return;
+        Object.assign(entry, { step: s.step, commit: s.commit });
+        progressLabels(this, entry);
+        this.save();
+      });
+      state = readJson(at.state) || state;
+      if (state.status === 'running') throw new Blocked(`its runner ended before it was finished; see ${slashes(at.log)}`);
+      if (state.status !== 'done') this.endUnfinished(entry, at, state);
+      return state.status === 'done';
+    };
+    // An earlier scheduler may have left a merge-fix, or a runner with new directions, at work.
+    if (!await stillDone()) return;
     const problems = []; // the merge's own
     const command = loadSettings(this.main).test_command;
     const report = (changes) => {
@@ -866,7 +884,16 @@ class Scheduler {
     };
     let merged;
     try {
-      merged = await this.mergeBranch(entry, at, state, problems, command);
+      while (!merged) {
+        try { merged = await this.mergeBranch(entry, at, state, problems, command); } catch (e) {
+          if (!e.newDirections) throw e;
+          // Other tickets can merge meanwhile.
+          this.log(`#${entry.ticket} has new directions, so its runner applies them before it is merged`);
+          await this.runner('start', entry.ticket, '--branch', entry.work_branch, ...(entry.command ? ['--command', entry.command] : []),
+            '--new-directions', ...(entry.watching ? ['--watch'] : []));
+          if (!await stillDone()) return;
+        }
+      }
     } catch (e) {
       if (!e.inTheWay) report({ status: e.outOfUsage ? 'out_of_usage' : 'blocked', reason: e.message, problems: e.problems });
       throw e;
@@ -906,7 +933,8 @@ class Scheduler {
         return (commit === now.suite_commit && now.suite === 'pass') || fs.existsSync(path.join(at.runs, 'suite', `${work}.txt`));
       },
       judge: (step, work) => fixMerge('failures', step, work),
-      fixConflict: (files, work) => fixMerge('conflict', null, work) });
+      fixConflict: (files, work) => fixMerge('conflict', null, work),
+      gate: directions.gate(at) });
   }
 
   async suite(at, command) {

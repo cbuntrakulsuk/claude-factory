@@ -52,7 +52,7 @@ function places(main, ticket) {
   return { main, ticket, runs, folder, branch: `factory/${ticket}`,
     worktree: path.join(main, '.factory', 'worktrees', String(ticket)),
     directions: path.join(folder, 'directions.md'), state: path.join(folder, 'state.json'), report: path.join(folder, 'report.md'),
-    lock: path.join(folder, 'runner.lock'), log: path.join(folder, 'runner.log') };
+    gate: path.join(folder, 'merge-gate'), lock: path.join(folder, 'runner.lock'), log: path.join(folder, 'runner.log') };
 }
 
 // A folder git never shows, in a project whose .factory/.gitignore doesn't name it too.

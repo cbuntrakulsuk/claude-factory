@@ -70,6 +70,17 @@ Preflight can still ask about uncommitted files.
 - [ ] After the scheduler's process is killed, "how's it going?" says it has stopped and offers to resume.
 - [ ] None of these read a `.log`, `.jsonl` or `.result.json` file, or start anything.
 
+## Directions while a ticket runs
+
+| Say | Expect |
+| --- | --- |
+| Tell #123 to use the blue one (while it is implemented) | Saved in your words. The reply says a fix step gets it once `implement` ends |
+| Actually, leave the menu alone (while only #123 runs) | The same, for #123 |
+| The same, during its review or test | The reply names the step that has to end first |
+| Make #123's button red (after it is merged) | It says #123 is merged already, and starts nothing |
+
+- [ ] None of these queue anything or edit the issue.
+
 ## Setup and config
 
 - [ ] "Set up the factory here" and "make opus the reviewer from now on" don't start `/factory:setup` or
