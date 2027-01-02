@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for play-test fixes: what the user says about a merged ticket, fixed and merged (scheduler.js fix).
-# run-tests.sh runs this too; on its own: bash tests/play-fix-tests.sh [fix|still|review|branch|busy|usage|suite].
+# run-tests.sh runs this too; on its own: bash tests/play-fix-tests.sh [fix|still|review|branch|busy|usage|suite|late|recover].
 # Without a part, all run side by side, each in a project of its own. No model calls (see fake-claude.sh) and
 # no GitHub (see fake-gh.js).
 
@@ -11,7 +11,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
 if [ -z "$part" ]; then
   mkdir -p "$here/.tmp-play-fix"
-  parts='fix still review branch busy usage suite'
+  parts='fix still review branch busy usage suite late recover'
   for p in $parts; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-play-fix/$p.txt" 2>&1 & pids="${pids-} $!"; done
   rc=0; for pid in $pids; do wait "$pid" || rc=1; done
   for p in $parts; do cat "$here/.tmp-play-fix/$p.txt"; done
@@ -25,6 +25,7 @@ main="$tmp/main folder" runs="$tmp/main folder/.factory/runs"
 
 export FACTORY_CLAUDE_BIN="$here/fake-claude.sh" FACTORY_GH_BIN="$here/fake-gh.js" FACTORY_USER_DIR="$tmp/user"
 export FAKE_OUT="$tmp/out" FAKE_GH="$tmp/gh" FAKE_ANSWERS="$tmp/answers" FAKE_MODE=answer FAKE_BOARD=1
+export FAKE_MAIN="$main" FAKE_DIRECTIONS="$directions"
 chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 
 pass=0 fail=0
@@ -136,17 +137,22 @@ if [ "$part" = still ]; then
 fi
 
 if [ "$part" = review ]; then
-  issue 22; issue 23; issue 24
+  issue 22; issue 23; issue 24; issue 25
   fails 22 2; passes 22
   fails 23 2; fails 23 3; passes 23
   cat - "$tmp/answers/implementer.sh" > "$tmp/answers/24-implementer.sh" <<'S'
 case "$call" in 2|3) answer="SUMMARY: The door opens already."; return ;; esac
 S
-  queue 22 23 24; idle
+  cat - "$tmp/answers/implementer.sh" > "$tmp/answers/25-implementer.sh" <<'S'
+[ "$call" = 1 ] || { answer="SUMMARY: Nothing to change.
+COMMIT: $(git rev-parse HEAD)"; return; }
+S
+  queue 22 23 24 25; idle
   tip=$(git_main rev-parse work)
   fix "the door is shut" 22
   fix "the lamp is dark" 23
   fix "the bell is silent" 24
+  fix "the clock is slow" 25
   idle
   echo "A fix that fails its review"
   expect "gets a second attempt from the fixer" is "$(ticket 22 t.state) $(steps 22 | sed 's/review-\([0-9]\):[a-z]*/review-\1/g')" \
@@ -159,6 +165,9 @@ S
   echo "A fix that ends without a commit"
   expect "goes to the fixer too"           is "$(ticket 24 t.state) $(steps 24 | cut -d' ' -f1-3)" "merged fix-play-1:haiku fix-play-1:haiku fix-play-2:opus"
   expect "...and what it said is kept"     has "$(state 24 's.tried.join()')" "It said: The door opens already."
+
+  expect "two without one block the ticket" is "$(ticket 25 t.state) $(steps 25 | sed 's/:[a-z]*//g')" \
+    "blocked fix-play-1 fix-play-1 fix-play-2 fix-play-2"
 
   echo "Two attempts that fail"
   expect "block the ticket"                is "$(ticket 23 t.state) $(steps 23 | wc -w | tr -d ' ')" "blocked 4"
@@ -186,6 +195,10 @@ if [ "$part" = branch ]; then
   expect "a ticket that isn't merged is refused" has "$rc $out" '1 {"ok":false,"refused":"ticket"'
   expect "...and nothing is saved"         [ ! -e "$runs/31/directions.md" ]
   queue 31; idle
+  git_main checkout -q factory/31
+  fix "it is shut" 31
+  expect "the ticket's own branch isn't a work branch" has "$rc $out" '1 {"ok":false,"refused":"ticket"'
+  git_main checkout -q work
   git_main worktree add -q "$tmp/mine" factory/31
   echo mine > "$tmp/mine/mine.txt"; git -C "$tmp/mine" add mine.txt; git -C "$tmp/mine" commit -qm mine
   mine=$(git_main rev-parse factory/31)
@@ -276,5 +289,55 @@ S
   expect "...with what failed"             file_has "$(sent 61 implementer 3)" "new failures: test X"
   expect "the level isn't judged again"    is "$(grep -c '^61 judge-level$' "$tmp/out/calls.txt")" 1
   expect "the suite passed on what was merged" file_has "$runs/61/report.md" "The test suite passed on exactly this commit."
+  finish
+fi
+
+if [ "$part" = late ]; then
+  echo "A direction after a fix passed on its second attempt"
+  cat > "$main/suite.sh" <<'S'
+if [ ! -f "$FAKE_OUT/told" ] && git rev-parse -q --verify HEAD^2 > /dev/null; then
+  touch "$FAKE_OUT/told"
+  (cd "$FAKE_MAIN" && echo "make it blue" | node "$FAKE_DIRECTIONS" add 71) > /dev/null
+fi
+S
+  git_main add suite.sh; git_main commit -qm suite
+  printf '{"mode":"light","max_fix_rounds":0,"test_command":"bash suite.sh"}\n' > "$main/.factory/config.json"
+  issue 71
+  # While the second attempt runs the work branch moves, so that its merge is a real one.
+  cat - "$tmp/answers/implementer.sh" > "$tmp/answers/71-implementer.sh" <<'S'
+if [ "$call" = 3 ]; then (cd "$FAKE_MAIN" && echo x > other.txt && git add other.txt && git commit -qm other); fi
+S
+  fails 71 2; fails 71 4; passes 71
+  queue 71; idle
+  fix "it is shut" 71; idle
+  expect "gets attempts of its own"        is "$(ticket 71 t.state) $(steps 71 | sed 's/:[a-z]*//g')" \
+    "merged fix-play-1 review-1 fix-play-2 review-2 fix-directions-1 review-3 fix-play-3 review-4"
+  finish
+fi
+
+if [ "$part" = recover ]; then
+  echo "A merged worktree that can't be removed"
+  issue 81; issue 82
+  cat - "$tmp/answers/reviewer.sh" > "$tmp/answers/81-reviewer.sh" <<'S'
+[ "$call" != 1 ] || git worktree lock .
+S
+  queue 81 82; idle
+  fix "it is shut" 81; fix "it is dark" 82; idle
+  expect "blocks the fix"                  is "$(ticket 81 t.state)" blocked
+  fix "it is shut" 81
+  expect "...and isn't taken for a failed merge" is "$(case "$out" in *'Only its merge failed'*) echo yes ;; *) echo no ;; esac)" no
+  queue 81; idle
+  expect "...also when it is queued again" is "$(ticket 81 t.state)" blocked
+  git_main worktree unlock "$main/.factory/worktrees/81"
+  queue 81; idle
+  expect "once it can, the fix runs"       is "$(ticket 81 t.state) $(steps 81 | sed 's/:[a-z]*//g')" "merged fix-play-1 review-1"
+
+  echo "Setting the earlier run's files aside fails halfway"
+  mkdir -p "$runs/82/run-2/review-1.task.md/x"
+  fix "and cold" 82; idle
+  expect "blocks the fix"                  is "$(ticket 82 t.state)" blocked
+  rm -r "$runs/82/run-2/review-1.task.md"
+  queue 82; idle
+  expect "then it runs, for only what is new" is "$(ticket 82 t.state) $(grep -c '^- the one of' "$(sent 82 implementer 3)")" "merged 1"
   finish
 fi

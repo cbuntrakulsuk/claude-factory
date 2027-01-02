@@ -217,9 +217,9 @@ function playFixRefusal(at) {
 }
 
 // Moves the files of the ticket's last run to run-<n>/. Its state goes last, so that one that was cut off goes
-// on in the same folder.
+// on in the same folder. The merge gate stays until the new run removes it: it says whether that run was merged.
 function keepRun(at) {
-  const stays = (name) => /^(run-\d+$|start-|runner\.lock|runner\.log$|\.gitignore$)/.test(name) || name === path.basename(at.directions);
+  const stays = (name) => /^(run-\d+$|start-|runner\.lock|runner\.log$|\.gitignore$)/.test(name) || [at.directions, at.gate].some((file) => name === path.basename(file));
   const names = fs.readdirSync(at.folder).filter((name) => !stays(name));
   if (!names.length) return;
   const last = path.basename(at.state), folder = (n) => path.join(at.folder, `run-${n}`);
@@ -313,6 +313,7 @@ async function work(at, { branch, base: baseOverride, command, resume, redirect,
     // Its merge starts over after this, with tries of its own, and so do its fix rounds. A repair of the merge
     // that no review has passed yet is still to be reviewed then.
     if (redirect) {
+      if (state.play) state.play.attempts_before = state.play.attempts;
       Object.assign(state, { fix_rounds_before: state.fix_rounds, step: 'directions' },
         needsMergeReview(at, state.merge) ? {} : { merge: null, merge_tries: 0 });
     }
@@ -887,10 +888,11 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     let directed = false;
     do {
       const { play } = state;
-      const rounds = play ? play.attempts : state.fix_rounds - (state.fix_rounds_before || 0);
+      const rounds = play ? play.attempts - (play.attempts_before || 0) : state.fix_rounds - (state.fix_rounds_before || 0);
       if (rounds >= (play ? MAX_PLAY_FIXES : settings.max_fix_rounds)) {
         // What the user just said may be about these very problems, so it is tried before giving up.
-        if (!directed && pending().length) {
+        // What a play-test fix is for isn't new.
+        if (!directed && pending().some((d) => !play?.reports.includes(d.id))) {
           directed = true;
           if (await fix({ directed })) return;
         }

@@ -145,6 +145,8 @@ function readyAgain(main, tickets, board) {
 }
 
 const attemptsAt = (main, ticket) => readJson(places(main, ticket).state)?.play?.attempts || 0;
+// Whether a play-test fix got as far as a run of its own. Until then, the state is the merged run's.
+const fixRan = (entry, state) => !!(state?.play && entry.started && state.started >= entry.started);
 // Why a ticket can't get a play-test fix on that branch now, or null. still: for the same problem as its last.
 function fixRefusal(main, board, ticket, still, branch) {
   const t = board.tickets.find((one) => one.ticket === ticket), at = places(main, ticket), n = `#${ticket}`;
@@ -154,6 +156,7 @@ function fixRefusal(main, board, ticket, still, branch) {
   if (!['merged', 'blocked'].includes(t.state)) {
     return no(`${n} has a fix that isn't finished (${t.state.replace(/_/g, ' ')})`, ['Save what the user says as a direction (directions.js add), which that fix gets']);
   }
+  if (branch === at.branch) return no(`${branch} is checked out, which is ${n}'s own branch`, [`Switch to the work branch, such as ${t.work_branch}`]);
   if (!git(main, 'merge-base', '--is-ancestor', commit, `refs/heads/${branch}`).ok) {
     return no(`${n} was merged into ${t.work_branch}, and ${branch} doesn't have that`, [`Switch to ${t.work_branch}, or merge it into ${branch}`]);
   }
@@ -164,7 +167,7 @@ function fixRefusal(main, board, ticket, still, branch) {
       ['Ask the user how to go on. With something new to try, start a fix without --still'], { refused: 'attempts', tried });
   }
   if (t.state === 'blocked' && fs.existsSync(at.worktree)) {
-    return no(`the last fix of ${n} was blocked (${t.reason}), and its worktree is still there`, state?.status === 'done'
+    return no(`the last fix of ${n} was blocked (${t.reason}), and its worktree is still there`, state?.status === 'done' && (!t.play || fixRan(t, state))
       ? [`Only its merge failed. Save what the user says as a direction (directions.js add), and queue ${ticket} again`]
       : [`See what it holds: git -C "${slashes(at.worktree)}" status, and git log ${branch}..${at.branch}`,
         `Remove it, and ask again: git worktree remove "${slashes(at.worktree)}"   (its commits are kept)`]);
@@ -559,16 +562,18 @@ class Scheduler {
         continue;
       }
       // A play-test fix that was blocked and is queued again is still one.
-      const fixing = play || (old?.state === 'blocked' && old.play && { ...old.play, attempts: 0 });
+      // It gets its attempts again, unless it never ran.
+      const ran = !!old?.play && fixRan(old, readJson(at.state));
+      const fixing = play || (old?.state === 'blocked' && old.play && { ...old.play, attempts: ran ? 0 : old.play.attempts });
       board.tickets.push({ ticket, title: '', command: id, state: 'waiting', step: null,
         ...(fixing ? { play: fixing } : rerun.includes(ticket) ? { rerun: true } : {}),
         waits_for: null, // { tickets, files, why }: what it waits for, and files of the user's that are in the way
         waits_on: [...(!play && old?.waits_on || []), ...waitsOf(ticket)], blocked_by: [],
         reason: null, problems: [], how_to_clear: [], // of a ticket that ended without being merged
-        work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: !!(play && old.removing), report: null,
+        work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: !!(fixing && !ran && old.removing), report: null,
         queued: now, started: null, finished: null });
       this.issueBlockers.delete(ticket);
-      if (old && !play) this.mergeAgain(board.tickets.at(-1), old.state === 'blocked');
+      if (old && !play && (!old.play || ran)) this.mergeAgain(board.tickets.at(-1), old.state === 'blocked');
     }
     this.log(`queued ${tickets.map((n) => `#${n}`).join(', ')} as ${id}${fresh.length < tickets.length ? `; already on the board: ${tickets.filter(there).filter((n) => !fresh.includes(n)).map((n) => `#${n}`).join(', ')}` : ''}`);
   }
