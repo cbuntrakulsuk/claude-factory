@@ -34,14 +34,16 @@ if more than one fits. If there is no such ticket, say the factory needs one and
 | "start 123 and turn the computer off after" | `123 shutdown` |
 | "start everything that's ready" | `queue` |
 | "pick up where you left off" | `resume` |
-| "continue #123", "try #123 again" | `123`, not `resume`, which goes on with every unfinished ticket |
+| "continue #123", "try #123 again" | `123`, not `resume`, which goes on with every unfinished ticket. See **Tickets already on the board** |
 
 Use only the options under **Arguments**. If they ask for something none of them does, say so.
 
 ## The ticket read
 
-For tickets started from conversation. First read each ticket, and do steps 1, 4 and 5 of **Preflight**.
-Then reply with, for each ticket:
+For tickets started from conversation. First check that `.factory/config.json` and `.factory/project.md`
+exist. If not, say the factory isn't set up here, and offer `/factory:setup` or doing the work in this
+session instead. Stop there. Otherwise read each ticket, check **Tickets already on the board**, and do
+steps 1, 4 and 5 of **Preflight**. Then reply with, for each ticket:
 
 1. What it will change, in one or two sentences. For a parent, name the sub-issues that would run.
 2. Anything unclear, missing or contradictory in it, and any open blocker. If nothing is, say so briefly.
@@ -50,27 +52,49 @@ End with one question for all the tickets together: anything to steer, or go? Pu
 needs to ask, such as about uncommitted files, into that same question. Then end the turn. Queue nothing
 until they answer.
 
-Workers see the issue, not this conversation. So say in the question that you would add any change to
-the work to the issue. When they answer:
+Workers see the issue, not this conversation. So say in the question that you would update the issue with
+any change to the work. When they answer "no" or "not yet", queue nothing. Otherwise apply what they said,
+in this answer and in their first message, without asking again:
 
-- **Go**: do the rest of preflight and hand off.
-- **Options or order**, such as "skip testing": apply them and hand off, without asking again.
-- **A change to the work**: add it to the issue's body in their own words, under **Directions**, and keep
-  the rest of the body as it is (`gh issue edit <n> --body-file <file>`). Then hand off, without asking
-  again. If the edit fails, say so and don't queue that ticket.
-- **No, or not yet**: queue nothing.
+- **Options**, such as "skip testing": turn them into arguments.
+- **Order**, such as "do 124 first": pass `--wait 123:124`. It comes before the issue-number order.
+- **A change to the work**: update the issue's body (`gh issue edit <n> --body-file <file>`). Add the change
+  in their own words under **Directions**, and correct any line it contradicts, such as an acceptance
+  criterion, because the reviewer holds the work to those. Keep the rest as it is. For a parent, update each
+  open sub-issue the change affects, because workers don't get the parent's text. If an edit fails, say so
+  and don't queue that ticket.
 
-Skip the question, and hand off in the same turn, when they asked for `queue` or `resume`, or already said
-to go ("start #123, just go"). Then put what the ticket will change, and anything unclear, in the receipt.
-Still ask what preflight needs to ask.
+Then always do all of **Preflight** that is left, with the new options, and **Select and order tickets**,
+before **Hand off**.
+
+Skip the question, and do all of that in the same turn, when they asked for `queue` or `resume`, or already
+said to go ("start #123, just go"). Then put what the ticket will change, and anything unclear, in the
+receipt. Still ask what preflight needs to ask.
+
+## Tickets already on the board
+
+Look each named ticket up with the command under **Status** before the ticket read:
+
+- **Waiting, running or merging**: it is already queued. Say where it is, and don't queue it again. If it
+  has started, a change to the work won't reach its implement step, so say that instead of editing the issue.
+- **Out of usage**: queuing it goes on from where it stopped. A change to the work may come too late for
+  its implement step. Say so.
+- **Blocked**, and `status` in `.factory/runs/<n>/state.json` is `done`: only its merge failed. Queuing it
+  tries the merge again and does no new work, so a change to the work won't be included. Say so.
+- **Blocked** otherwise: it can't be continued, only started over, and queuing is refused while its old
+  worktree or branch is there. Say why it was blocked (`reason`), and that its worktree
+  `.factory/worktrees/<n>` and branch `factory/<n>` have to be moved or removed first. Look at what they
+  hold and ask before you do that. Don't queue it until they are out of the way.
 
 ## Status
 
-Read `.factory/runs/status/board.json` and answer in a few lines: what is running and on which `step`,
+Run `node "${CLAUDE_PLUGIN_ROOT}/runner/session.js" status`. It prints the board, and whether its scheduler
+is really running (`scheduler_running`). Answer in a few lines: what is running and on which `step`,
 what is waiting and why (`waits_for.why`, and any `waits_for.files` in the way), and what needs the user,
 such as a ticket that is blocked or out of usage (`reason`). Leave out tickets of older, finished commands
-unless asked. With no board, nothing has been queued here. If `scheduler` is null and tickets are
-unfinished, say that nothing is running now and that they can ask to resume.
+unless asked. With no tickets, nothing has been queued here. If `scheduler_running` is false and tickets
+are unfinished, the board can be out of date: say that the scheduler has stopped and that they can ask to
+resume.
 
 For one ticket, read the file its board entry names in `report`. Until it has one, answer from the board
 entry. Never read logs, step output or the worktree for this: no `.log`, `.jsonl`, `.result.json` or
@@ -118,9 +142,10 @@ unfinished commands, including their previous overrides unless the user replaced
 5. Check `.factory/runs/state.json` for an older run with tickets other than `done`, `blocked`,
    or `skipped`. The reply hook reports the saved state once. Preserve the file. If `resume` has
    only that older state to resume, explain that this scheduler cannot resume it. For current
-   work use `.factory/runs/status/board.json`. If its `scheduler` isn't null, that work is going on: queue
-   the new selection beside it, without asking. If it is null, there is unfinished work on this
-   branch and no explicit `resume`, ask once whether to resume it or queue the new selection.
+   work use the command under **Status**. If `scheduler_running` is true, that work is going on: queue
+   the new selection beside it, without asking. Otherwise, with unfinished work on this branch and no
+   explicit `resume`, ask once whether to resume it or queue the new selection. Say that queuing also
+   goes on with the unfinished work.
 
 ## Select and order tickets
 

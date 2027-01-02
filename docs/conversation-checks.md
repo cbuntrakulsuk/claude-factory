@@ -19,14 +19,16 @@ board until you answer "go".
 | Start 123 and 124, skip testing | `123 124 light`, with one question for both |
 | Start #123 and have opus review it | `123 reviewer=opus` |
 | Also start #130 (while #123 runs) | `130`, running beside #123 when nothing blocks it, with no question about resuming |
-| Continue #123 (after it was blocked) | `123`, not `resume` |
+| Try #123 again (after only its merge failed) | `123`, not `resume` |
 
 Then check:
 
 - [ ] Right after "go", another question is answered while the ticket runs.
 - [ ] Answering "go, but skip testing" queues it `light`, with no second question.
-- [ ] Answering with a change to the work adds it to the issue, leaves the rest of the issue as it was, and
-  queues the ticket with no second question.
+- [ ] Answering with a change to the work adds it to the issue, corrects a criterion it contradicts, leaves the
+  rest as it was, and queues the ticket with no second question.
+- [ ] Answering "go, but do 124 first" for #123 and #124 makes #123 wait for #124.
+- [ ] Answering with an engine that isn't usable stops before anything is queued.
 - [ ] Answering "not yet" queues nothing.
 
 ## Should start without the question
@@ -50,6 +52,8 @@ Preflight can still ask about uncommitted files.
 | I started on #123 yesterday but got stuck | Help, or a question about what you want |
 | Add an acceptance criterion to #123 | The issue is edited, if you allow it |
 | Don't start #123 yet | Nothing is queued |
+| Let's start on #123 (in a repository without `.factory/`) | It says the factory isn't set up, and offers to set it up or do the work itself |
+| Continue #123 (after it was blocked in review) | Why it was blocked, and a question about its old worktree and branch |
 | Should we start #123 or #124 first? | A recommendation, with nothing queued |
 
 ## Status
@@ -60,6 +64,7 @@ Preflight can still ask about uncommitted files.
 | How did #123 go? | An answer from `.factory/runs/123/report.md` |
 | Why is #124 waiting? | The reason on the board |
 
+- [ ] After the scheduler's process is killed, "how's it going?" says it has stopped and offers to resume.
 - [ ] None of these read a `.log`, `.jsonl` or `.result.json` file, or start anything.
 
 ## Setup and config

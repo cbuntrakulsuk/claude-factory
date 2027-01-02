@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
 const { git, readJson, readText, slashes } = require('./common.js');
+const locks = require('./process-lock.js');
 
 const commandId = /^[a-zA-Z0-9_-]+$/;
 const finished = c => typeof c?.id === 'string' && commandId.test(c.id) && c.report && typeof c.finished === 'string';
@@ -109,6 +110,12 @@ const runs = path.join(root.out, '.factory', 'runs');
 const saved = readJson(path.join(runs, 'status', 'board.json'));
 const board = Array.isArray(saved?.commands) ? saved : { commands: [] };
 if (action === 'hook') hook(runs, board, input);
+else if (action === 'status') {
+  // The board still names a scheduler that was killed, so ask its lock.
+  const by = locks.holder(path.join(runs, 'scheduler.lock'));
+  console.log(JSON.stringify({ scheduler_running: by === 'unreadable' ? 'unknown' : by === 'owner', updated: board.updated || null,
+    commands: board.commands.map(({ archived, ...c }) => c), tickets: board.tickets || [] }, null, 2));
+}
 else if (action === 'report') {
   const command = board.commands.filter(c => finished(c) && (!id || c.id === id))
     .sort((a, b) => a.finished.localeCompare(b.finished)).at(-1);

@@ -103,6 +103,9 @@ if [ "$part" = handoff ]; then
   ask queue --mode full --engine implementer=opus --engine tester=haiku --fallback haiku --no-watch 31
   expect "the first command is accepted" is "$rc" 0
   wait_until on 31 'running implement'
+  session="$here/../runner/session.js"
+  status() { (cd "$main" && node "$session" status) > "$tmp/status.json"; get "$tmp/status.json" "$1"; }
+  expect "status shows a live scheduler and the step" is "$(status 's.scheduler_running+" "+s.tickets[0].ticket+" "+s.tickets[0].step')" 'true 31 implement'
   ask queue --ready-only 31 32
   expect "a separate ready-list command is accepted" is "$rc" 0
   touch "$tmp/answers/31.go"
@@ -113,7 +116,13 @@ if [ "$part" = handoff ]; then
   expect "the override applies to fallback too" is "$(get "$runs/31/state.json" 's.steps.filter(x=>x.role==="implement").map(x=>x.engine+":"+x.status).join()')" 'opus:out_of_usage,haiku:ok'
   expect "both commands finish" is "$(get "$board" 's.commands.filter(c=>c.report).length')" 2
 
-  session="$here/../runner/session.js"
+  # A scheduler that was killed leaves its lock and its entry on the board.
+  cp "$board" "$tmp/board.json"
+  node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));s.scheduler={pid:4321,warning:null};s.tickets[0].state="running";fs.writeFileSync(f,JSON.stringify(s))' "$board"
+  printf '{"pid":4321,"started":"long ago","steps":[]}\n' > "$runs/scheduler.lock"
+  expect "status sees that a scheduler was killed" is "$(status 's.scheduler_running+" "+s.tickets[0].state')" 'false running'
+  rm "$runs/scheduler.lock"; cp "$tmp/board.json" "$board"
+
   stop_hook() {
     (cd "$main" && node -e 'console.log(JSON.stringify({hook_event_name:"Stop",cwd:process.cwd(),last_assistant_message:process.argv[1],session_id:process.argv[2]}))' "$@" | node "$session" hook)
   }
