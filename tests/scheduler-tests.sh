@@ -1065,7 +1065,12 @@ S
     expect "round $round: its runner is known" wait_until victim_known
     step_pid=$(victim_pid)
     expect "round $round: snapshot its process tree" snapshot_step "$step_pid" "$vdir"
-    [ "$round" != 1 ] || expect "the check sees them while they run" has "$(survivors "$vdir")" fake-tree.js
+    if [ "$round" = 1 ]; then
+      for f in child script native nested; do
+        expect "the check sees $f while it runs" has "$(node "$here/survivors.js" "$vdir/beat-$f.pids" 2>&1)" fake-tree.js
+      done
+      expect "...and the step's own processes" has "$(node "$here/survivors.js" "$vdir/step-tree.pids" 2>&1)" step-job.ps1
+    fi
     # Its exit code says nothing here: it also fails when a process ends just before its turn.
     taskkill //F //T //PID "$step_pid" > "$vdir/taskkill.txt" 2>&1
     victim_done() { [ ! -e "$runs/$V/runner.lock" ] && [ "$(get "$runs/$V/state.json" 's.status')" = blocked ]; }
