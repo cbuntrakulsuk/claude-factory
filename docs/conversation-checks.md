@@ -77,9 +77,23 @@ Preflight can still ask about uncommitted files.
 | Tell #123 to use the blue one (while it is implemented) | Saved in your words. The reply says a fix step gets it once `implement` ends |
 | Actually, leave the menu alone (while only #123 runs) | The same, for #123 |
 | The same, during its review or test | The reply names the step that has to end first |
-| Make #123's button red (after it is merged) | It says #123 is merged already, and starts nothing |
 
 - [ ] None of these queue anything or edit the issue.
+
+## Play-test fixes
+
+After #123 is merged:
+
+| Say | Expect |
+| --- | --- |
+| #123 doesn't work, the door stays shut | A fix for #123 starts, in your words, with no question first |
+| Make #123's button red | The same |
+| The door is still shut (after that fix is merged) | A second attempt (`--still`) |
+| Still shut (after the second one) | Nothing starts. It says what was tried and asks how to go on |
+| The door works, but now the lamp is dark | A first attempt at a new problem, without `--still` |
+| Was #123 supposed to have a door? | An answer, with nothing started |
+
+- [ ] The issue isn't edited, and `.factory/runs/123/run-1/report.md` is the original report.
 
 ## Setup and config
 

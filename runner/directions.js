@@ -56,6 +56,14 @@ function readDirections(at) {
 const applied = (at, state) => readDirections(at).filter((d) => !state.directions_applied || state.directions_applied.includes(d.id));
 const pending = (at, state) => readDirections(at).filter((d) => state.directions_applied && !state.directions_applied.includes(d.id));
 
+// The ids of those that are in the ticket's merged work, from the state of its last run. A play-test fix that
+// wasn't merged took none of its own with it. What a state from before they were kept applied is unknown: all
+// but the last one then, which is what the user just said.
+function merged(at, state) {
+  if (state?.play && readText(at.gate).trim() !== 'merged') return state.play.before;
+  return state?.directions_applied || readDirections(at).slice(0, -1).map((d) => d.id);
+}
+
 // The merge gate, for the scheduler: no direction may come between its last look and the merge. It closes the
 // gate (the file says closing), looks, and merges or opens it again; afterwards the file says merged. `add`
 // saves first and looks at the gate after that. So either the scheduler saw the direction, or `add` sees that
@@ -87,7 +95,9 @@ function nextStep(at, id) {
   const state = readJson(at.state);
   const n = `#${at.ticket}`;
   const is = (next_step, after, says) => ({ next_step, after, says });
-  const implement = (when) => is('implement', when, `${n}'s implement step gets it${when ? `, once ${when}` : ''}.`);
+  const play = entry ? entry.play : state?.play; // a play-test fix has no implement step
+  const implement = (when) => (play ? is('fix', when, `${n}'s play-test fix gets it${when ? `, once ${when}` : ''}.`)
+    : is('implement', when, `${n}'s implement step gets it${when ? `, once ${when}` : ''}.`));
   const fix = (when, more = '') => is('fix', when, `${n} gets a fix step for it once ${when}${more}.`);
   const merged = is(null, null, `${n} is merged already, so no step gets this direction. It is only saved.`);
 
@@ -138,4 +148,4 @@ if (require.main === module) {
   else printUsage(__filename);
 }
 
-module.exports = { directionsText, readDirections, applied, pending, gate };
+module.exports = { add, directionsText, readDirections, applied, pending, merged, gate };

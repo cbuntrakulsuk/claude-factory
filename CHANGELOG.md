@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Play-test fixes for merged tickets: `scheduler.js fix <ticket>`, with what the user said on stdin. It runs in a
+  new worktree from the current work branch, as a fix step (`fix-play-<n>`) and a review of only the fix's
+  commits, and merges as usual. The first attempt goes on in the implementer's session if that can be found,
+  else it starts fresh. If that fails its review, or the user says it is still wrong (`--still`), the next one
+  uses `roles.fixer` when set. After two attempts at the same problem it stops and says what was tried. They
+  don't count toward `max_fix_rounds`. The files of the earlier run move to `.factory/runs/<n>/run-<k>/`, and
+  an old ticket branch with commits of its own is renamed to `kept/<n>-<commit>`. In conversation, "#123 still
+  doesn't open" starts one.
 - A direction can be given while a ticket runs, and `directions.js add` says which step gets it. One that comes
   during or after the implement step gets a fix step of its own (`fix-directions-<n>`) and the usual checks,
   without using up a fix round. One that comes during a check joins the fix round if that check fails. One

@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck
-        run: shellcheck runner/run-step.sh tests/run-tests.sh tests/worktree-tests.sh tests/ticket-runner-tests.sh tests/judgment-tests.sh tests/recovery-tests.sh tests/merge-tests.sh tests/scheduler-tests.sh tests/worktree-prep-tests.sh tests/directions-tests.sh tests/steer-tests.sh tests/fake-claude.sh
+        run: shellcheck runner/run-step.sh tests/run-tests.sh tests/worktree-tests.sh tests/ticket-runner-tests.sh tests/judgment-tests.sh tests/recovery-tests.sh tests/merge-tests.sh tests/scheduler-tests.sh tests/worktree-prep-tests.sh tests/directions-tests.sh tests/steer-tests.sh tests/play-fix-tests.sh tests/fake-claude.sh
       - name: JSON files parse
         run: |
           for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json defaults.json templates/config.json examples/unity/config.json; do

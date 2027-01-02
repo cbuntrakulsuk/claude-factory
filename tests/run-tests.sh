@@ -16,9 +16,11 @@ chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
 # These have their own scratch folders, so they run beside the tests here. Their output is at the end.
-# The scheduler's and the steer tests start many at once, so they wait for the worktree tests, which check how fast things end.
+# The scheduler's, the steer and the play-fix tests start many at once, so they wait for the worktree tests, which check how fast things end.
 { bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1; echo "$?" > "$tmp/worktree-rc.txt"
+  { bash "$here/play-fix-tests.sh" > "$tmp/play-fix-tests.txt" 2>&1; echo "$?" > "$tmp/play-fix-rc.txt"; } &
   bash "$here/steer-tests.sh" > "$tmp/steer-tests.txt" 2>&1; echo "$?" > "$tmp/steer-rc.txt"
+  wait
   bash "$here/scheduler-tests.sh" > "$tmp/scheduler-tests.txt" 2>&1; } &
 scheduler_pid=$!
 bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
@@ -582,6 +584,13 @@ cat "$tmp/steer-tests.txt"
 printf '\n'
 out=$(grep 'tests passed' "$tmp/steer-tests.txt")
 expect "the steer tests all pass"        is "$rc" 0
+
+rc=$(cat "$tmp/play-fix-rc.txt")
+printf '\n'
+cat "$tmp/play-fix-tests.txt"
+printf '\n'
+out=$(grep 'tests passed' "$tmp/play-fix-tests.txt")
+expect "the play-fix tests all pass"     is "$rc" 0
 
 rc=$scheduler_rc
 printf '\n'

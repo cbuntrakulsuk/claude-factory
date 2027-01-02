@@ -1,6 +1,6 @@
 ---
 name: run
-description: "Start GitHub tickets in the background factory, or say how they are going. Use when the user asks to start, work on, continue or queue an issue (\"let's start on #123\", \"also start #130\", \"start 123 and 124, skip testing\"), gives a direction for a ticket the factory is running (\"tell #123 to use the blue one\"), or asks how the factory's tickets are going (\"how's #123 doing?\"). Don't use it when they only talk about an issue: what it says, whether it is a good idea, planning, editing or reviewing it."
+description: "Start GitHub tickets in the background factory, or say how they are going. Use when the user asks to start, work on, continue or queue an issue (\"let's start on #123\", \"also start #130\", \"start 123 and 124, skip testing\"), gives a direction for a ticket the factory is running (\"tell #123 to use the blue one\"), says that a ticket the factory merged doesn't work right or should change (\"#123 still doesn't open the door\"), or asks how the factory's tickets are going (\"how's #123 doing?\"). Don't use it when they only talk about an issue: what it says, whether it is a good idea, planning, editing or reviewing it."
 ---
 
 Queue the work from the project's main checkout. Let the scheduler run the tickets. Read its JSON
@@ -17,6 +17,9 @@ Go by the user's own message:
 - **They said how a ticket that is already queued or running should be done**, such as "make #123's button
   blue after all": follow **Directions** only. It queues nothing. If they don't say which ticket and more
   than one fits, ask.
+- **They said that a merged ticket doesn't work right, or should be changed**, such as "the door from #123
+  doesn't open": follow **Play-test fixes** only. If they don't say which ticket, find the merged one it is
+  about on the board, and ask if more than one fits.
 - **They asked how things are going**: follow **Status** only. It starts nothing.
 - **Anything else**, such as "what does #123 say?" or "is #123 worth doing?": answer it and start
   nothing. If you can't tell whether they want it started, ask.
@@ -89,8 +92,8 @@ END_OF_DIRECTION
 
 - It prints which step gets the direction. Tell the user that in your reply, from `says`: for example, "#123
   gets a fix step for it once review-1 ends". Such a step doesn't use up a fix round.
-- When `next_step` is null, no step will get it. Say why, from `says`. For a ticket that is merged already,
-  say so, and don't queue it again or start a fix yourself.
+- When `next_step` is null, no step will get it. If that is because the ticket is merged already, start a fix
+  with `--saved` (**Play-test fixes**). Otherwise say why, from `says`.
 - Use the user's own words, exactly. Don't summarize, correct or translate them. Leave out only what isn't
   about the work, such as "go" or "skip testing".
 - If the words only make sense in this conversation, such as "yes, the second one", keep them and add what
@@ -103,10 +106,39 @@ END_OF_DIRECTION
 Directions stay with the ticket, so they still apply when it is started again. Say in the receipt which
 tickets have directions, new or saved earlier.
 
+## Play-test fixes
+
+What the user says about a ticket that is merged already is the problem to fix. The ticket runs again as a fix
+in a new worktree, gets a review of only that fix, and merges like any other. Do steps 1 and 2 of
+**Preflight**, and then start it without asking first:
+
+```sh
+node "${CLAUDE_PLUGIN_ROOT}/runner/scheduler.js" fix <n> [--still] <<'END_OF_REPORT'
+<the user's words>
+END_OF_REPORT
+```
+
+- The words follow the same rules as a direction (**Directions**): exactly the user's own, with a "Context:" line
+  if they need one. They are saved with the ticket's directions, so don't save them separately. If they are
+  saved already, use `--saved` instead of giving them.
+- Add `--still` when the last fix was for the same problem and they say it is still wrong. Leave it out for
+  another problem, or when they want it done in a different way. If you can't tell, ask.
+- It takes `--engine`, `--fallback`, `--watch`, `--shutdown` and `--usage-since`, as in **Hand off**.
+- Say in the receipt that the fix has started, and which attempt it is (`attempt`).
+- Refused as `attempts`: two attempts at this didn't work. Tell the user what was `tried`, and ask how to go on.
+  With something new to try, start a fix without `--still`.
+- Any other refusal: say why, and how to clear it (`how_to_clear`). For a fix that isn't finished, save the words
+  as a direction. Before removing a blocked fix's worktree, look at what it holds and ask.
+- A fix that ends as blocked made two attempts, or couldn't go on. Its report says what was tried. What was
+  merged before stays merged. Never revert it yourself.
+- The report of the original run is in `.factory/runs/<n>/run-1/`, and later ones in `run-2/` and so on.
+
 ## Tickets already on the board
 
 Look each named ticket up with the command under **Status** before the ticket read:
 
+- **Merged**: what they say is wrong with it, or want changed, is a play-test fix (**Play-test fixes**). Queue it only
+  if they ask for the whole ticket to be done again.
 - **Waiting, running or merging**: it is already queued. Say where it is, and don't queue it again. A direction
   is saved as usual, and applies from the ticket's next step.
 - **Out of usage**: queuing it goes on from where it stopped. A direction is saved as usual, and

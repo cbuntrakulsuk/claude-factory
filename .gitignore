@@ -9,5 +9,6 @@ tests/.tmp-scheduler/
 tests/.tmp-worktree-prep/
 tests/.tmp-directions/
 tests/.tmp-steer/
+tests/.tmp-play-fix/
 # Factory run output, if you dogfood the factory on this repo
 .factory/runs/

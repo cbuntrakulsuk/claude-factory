@@ -309,7 +309,7 @@ While a ticket runs, a new direction applies from its next step, and the command
   they found. If no round is left, it gets its own step, along with what they found.
 - **After the checks passed**: a fix step and new checks before the ticket is merged, with fix rounds of their
   own.
-- **After the merge**: no step gets it, and the command says so.
+- **After the merge**: no step gets it, and the command says so. Start a play-test fix for it (below).
 
 With `mode` `auto`, a ticket that wasn't to be tested is judged again after such a step. Reviews and tests get
 a direction once a fix step has had it. `state.json` has the directions each step was
@@ -318,6 +318,34 @@ the file makes it a new one.
 
 Directions stay when the ticket is started again;
 edit or delete the file to change that.
+
+### Play-test fixes
+
+When a merged ticket doesn't work right, or you want it changed, say so: "#412 is merged but the siren never
+stops". It runs again to fix that, and merges like any other ticket. By hand:
+
+```sh
+echo "The siren never stops" | node <plugin>/runner/scheduler.js fix 412
+echo "It still doesn't" | node <plugin>/runner/scheduler.js fix 412 --still
+```
+
+- Your words are the problem to fix, and are kept with the ticket's directions. If you gave them as a direction
+  already, use `--saved` instead of giving them again.
+- A new runner works in a new worktree, made from the work branch you are on, which must have the ticket's merged
+  work. The steps are a fix, `fix-play-<n>`, and a review of only the fix's commits. There is no test step: its
+  steps to try are in the report, for you.
+- The first attempt goes on in the implementer's session when that can still be found, else it starts fresh with
+  the ticket's text. If it doesn't pass, or you say the same thing is still wrong (`--still`), the next attempt
+  uses `roles.fixer`, when it is set.
+- After two attempts at the same problem it stops. If the second failed its checks, the ticket is blocked and its
+  report says what was tried. If it was merged, another `--still` is refused, and says what was tried. Without
+  `--still` it is a new problem, with two attempts of its own.
+- Attempts don't count toward `max_fix_rounds`. What was merged earlier stays merged, whatever happens, and tickets
+  that were waiting for it don't wait for the fix, unless both change the same files.
+- The earlier run's report and other files move to `.factory/runs/412/run-1/` (then `run-2/`, and so on). If the
+  old branch `factory/412` has commits that aren't in the work branch, it is renamed to `kept/412-<commit>`.
+- While a fix is running, give a direction instead. After a blocked fix, remove its worktree first; the
+  command says how.
 
 ## Queuing tickets in the background
 
@@ -390,6 +418,7 @@ passes into that branch, one merge at a time. `/factory:run` uses this scheduler
   <ticket>/directions.md         what you said about how to do the ticket, in your own words
   <ticket>/baseline.automated.txt  background runner: the suite at the starting commit, when it was kept
   <ticket>/report.md             background runner: the result
+  <ticket>/run-<n>/              all of a ticket's files from before a play-test fix, oldest first
   <ticket>/merge-gate            scheduler: closing while it merges the ticket, then merged
   <ticket>/runner.lock           background runner: its process id and start time, while it runs
   <ticket>/runner.log            background runner: what it did

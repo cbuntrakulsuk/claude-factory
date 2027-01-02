@@ -62,6 +62,9 @@ function ignoredFolder(folder) {
   if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n');
 }
 
+// How often a play-test fix is tried for the same problem (see ticket-runner.js).
+const MAX_PLAY_FIXES = 2;
+
 class Blocked extends Error {
   constructor(reason, problems = []) { super(reason); this.problems = problems; }
 }
@@ -256,6 +259,6 @@ function spawnBash(args, options) {
   return spawn(bash, args.map(quote), { ...options, argv0: quote(bash), windowsVerbatimArguments: true, windowsHide: true });
 }
 
-module.exports = { WINDOWS, Blocked, slashes, run, git, ghAsync, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places,
+module.exports = { WINDOWS, MAX_PLAY_FIXES, Blocked, slashes, run, git, ghAsync, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places,
   ignoredFolder, withoutSecrets, mainFolder, idInUse, startDetached, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, commandSettings, leftovers, stashLeftovers,
   needsMergeReview, findBash, spawnBash };

@@ -10,7 +10,12 @@
 //                                          --wait says <ticket> waits for <other> to be merged because both
 //                                          change the same part of <files> (comma-separated)
 //   node scheduler.js resume               go on with what is left, such as a merge your files were in the way of
-// Queue and resume accept --mode <auto|light|full>, --engine <role>=<name> (repeatable),
+//   node scheduler.js fix <ticket> [--still] [--saved]
+//                                          a play-test fix: run a merged ticket again to fix what the user said
+//                                          about it, which is on stdin, word for word. --still: the last fix was
+//                                          for the same problem, and it is still wrong. --saved: read no stdin;
+//                                          they are saved already (directions.js add), and not in the merged work
+// Queue, resume and fix accept --mode <auto|light|full>, --engine <role>=<name> (repeatable),
 // --fallback <name>, --watch or --no-watch, --shutdown, and --usage-since <epoch seconds>.
 // Queue also accepts --ready-only <ticket> and --explicit <ticket> in place of bare ticket numbers.
 // Resume accepts --current-branch to limit recovery to the branch checked out here.
@@ -19,10 +24,13 @@
 // prints one JSON line:
 //   {"ok":true,"request":"<id>","scheduler":<process id>,"board":"<path>","warning":null}
 //   {"ok":false,"refused":"lock|setup","problem":"...","how_to_clear":["..."]}
+// fix adds "attempt", and can also be refused as "ticket", when that can't be fixed now, or as "attempts", after
+// two attempts at the same problem, with what was done in "tried". Its words are not saved then.
 // Exit codes: 0 asked, 1 refused (a request that was written is kept, and carried out by the next scheduler),
 // 2 bad usage. A request is { "version": 1, "kind": "queue", "tickets": [12, 13], "work_branch": "...",
 // "ready_again": [13] (merged tickets that have the ready label again),
-// "waits": [{ "ticket": 13, "after": 12, "files": ["src/a.js"] }] } or { "version": 1, "kind": "resume" }.
+// "waits": [{ "ticket": 13, "after": 12, "files": ["src/a.js"] }] } or { "version": 1, "kind": "resume" },
+// or { "version": 1, "kind": "fix", "tickets": [12], "still": false, "work_branch": "..." }.
 //
 // The scheduler is a process of its own that goes on when the session that started it closes. For each
 // ticket it starts a runner (ticket-runner.js) and merges the ticket when that ends as done (see
@@ -56,7 +64,7 @@ const { reportText } = require('./report.js');
 const { mergeTicket, suiteAt, NewDirections, removeWorktree, pause } = require('./merge-ticket.js');
 const { claimPort, portEnv } = require('./worktree-prep.js');
 const directions = require('./directions.js');
-const { WINDOWS, Blocked, slashes, git, ghAsync, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
+const { WINDOWS, MAX_PLAY_FIXES, Blocked, slashes, git, ghAsync, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
   idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, run, needsMergeReview, findBash, spawnBash } = require('./common.js');
 
 const VERSION = 1;
@@ -136,7 +144,35 @@ function readyAgain(main, tickets, board) {
   return { again, unread };
 }
 
-function ask(kind, { tickets, parents, waits, options, ready, explicit, currentBranch }) {
+const attemptsAt = (main, ticket) => readJson(places(main, ticket).state)?.play?.attempts || 0;
+// Why a ticket can't get a play-test fix on that branch now, or null. still: for the same problem as its last.
+function fixRefusal(main, board, ticket, still, branch) {
+  const t = board.tickets.find((one) => one.ticket === ticket), at = places(main, ticket), n = `#${ticket}`;
+  const no = (problem, how_to_clear = [], more = {}) => ({ ok: false, refused: 'ticket', problem, how_to_clear, ...more });
+  const commit = t && (t.state === 'merged' ? t.commit : t.play?.commit);
+  if (!commit) return no(`${n} hasn't been merged by the factory, so it can't get a play-test fix`);
+  if (!['merged', 'blocked'].includes(t.state)) {
+    return no(`${n} has a fix that isn't finished (${t.state.replace(/_/g, ' ')})`, ['Save what the user says as a direction (directions.js add), which that fix gets']);
+  }
+  if (!git(main, 'merge-base', '--is-ancestor', commit, `refs/heads/${branch}`).ok) {
+    return no(`${n} was merged into ${t.work_branch}, and ${branch} doesn't have that`, [`Switch to ${t.work_branch}, or merge it into ${branch}`]);
+  }
+  const state = readJson(at.state);
+  if (still && attemptsAt(main, ticket) >= MAX_PLAY_FIXES) {
+    const tried = state.tried || [];
+    return no(`${attemptsAt(main, ticket)} attempts at this problem of ${n} didn't work. Tried: ${tried.join('; ')}`,
+      ['Ask the user how to go on. With something new to try, start a fix without --still'], { refused: 'attempts', tried });
+  }
+  if (t.state === 'blocked' && fs.existsSync(at.worktree)) {
+    return no(`the last fix of ${n} was blocked (${t.reason}), and its worktree is still there`, state?.status === 'done'
+      ? [`Only its merge failed. Save what the user says as a direction (directions.js add), and queue ${ticket} again`]
+      : [`See what it holds: git -C "${slashes(at.worktree)}" status, and git log ${branch}..${at.branch}`,
+        `Remove it, and ask again: git worktree remove "${slashes(at.worktree)}"   (its commits are kept)`]);
+  }
+  return null;
+}
+
+function ask(kind, { tickets, parents, waits, options, ready, explicit, currentBranch, still, words }) {
   const refuse = (problem) => ({ ok: false, refused: 'setup', problem, how_to_clear: [] });
   const { main, problem } = mainFolder(`${kind} tickets`);
   if (problem) return refuse(problem);
@@ -158,6 +194,22 @@ function ask(kind, { tickets, parents, waits, options, ready, explicit, currentB
     if (!request.work_branch) return refuse('the main folder is not on a branch; switch to the work branch first');
   }
   const at = files(main);
+  if (kind === 'fix') {
+    const [ticket] = tickets;
+    Object.assign(request, { tickets, still, work_branch: git(main, 'symbolic-ref', '--short', '-q', 'HEAD').out });
+    if (!request.work_branch) return refuse('the main folder is not on a branch; switch to the work branch first');
+    let refusal;
+    try { refusal = fixRefusal(main, loadBoard(at.board), ticket, still, request.work_branch); } catch (e) { return refuse(e.message); }
+    if (refusal) return refusal;
+    const there = places(main, ticket);
+    if (words === null) {
+      const merged = directions.merged(there, readJson(there.state));
+      if (directions.readDirections(there).every((d) => merged.includes(d.id))) return refuse(`there is no saved direction for #${ticket} that isn't in the merged work`);
+    } else {
+      const added = directions.add(ticket, words);
+      if (!added.ok) return added;
+    }
+  }
   let unread = [];
   if (kind === 'queue' && ready.length) {
     let board;
@@ -178,7 +230,8 @@ function ask(kind, { tickets, parents, waits, options, ready, explicit, currentB
   if (!answer.ok) return { ...answer, problem: `${answer.problem} (The request is kept for when a scheduler runs.)` };
   const warning = [answer.warning, unread.length &&
     `could not read whether ${unread.map(n => '#' + n).join(', ')} should run again, so not queued; use --explicit to run it anyway`].filter(Boolean).join(' ') || null;
-  return { ok: true, request: id, scheduler: answer.pid, board: slashes(at.board), warning };
+  return { ok: true, request: id, scheduler: answer.pid, board: slashes(at.board), warning,
+    ...(kind === 'fix' ? { attempt: still ? attemptsAt(main, tickets[0]) + 1 : 1 } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -282,13 +335,18 @@ class Scheduler {
       for (const f of files) if (!item.files.includes(f)) item.files.push(f);
       targets.set(n, item);
     };
-    for (const n of this.issueBlockers.get(entry.ticket)) add(n, true);
+    // What blocked a merged ticket is over, also for its play-test fix.
+    if (!entry.play) for (const n of this.issueBlockers.get(entry.ticket)) add(n, true);
     for (const w of entry.waits_on || []) add(w.ticket, false, w.files || []);
     const unmet = [], tickets = [];
     for (const [n, item] of targets) {
       const other = this.board.tickets.find((t) => t.ticket === n);
       let state;
-      if (other) state = other.state;
+      // A ticket stays merged during a play-test fix. Only one that changes the same files waits for that.
+      const fixing = other?.play && other.state !== 'merged' &&
+        ((item.blocker && !item.files.length) || ENDED.includes(other.state));
+      if (fixing) state = 'merged';
+      else if (other) state = other.state;
       else {
         const known = this.blockerStates.get(n);
         if (!known) return { tickets: [], files: [], why: `checking what blocks it (#${n})` };
@@ -298,7 +356,7 @@ class Scheduler {
         base ??= this.branchTip(entry.work_branch);
         // A closed issue alone is not evidence of integration. The local ticket branch
         // can supply the commit when the issue was finished outside this board.
-        const commit = other ? other.commit : this.branchTip(places(this.main, n).branch);
+        const commit = fixing ? other.play.commit : other ? other.commit : this.branchTip(places(this.main, n).branch);
         if (base && /^[0-9a-f]{40,64}$/.test(commit || '') &&
             git(this.main, 'merge-base', '--is-ancestor', commit, base).ok) continue;
         tickets.push(n);
@@ -421,6 +479,19 @@ class Scheduler {
         parents, options, rerun, waits: selectedWaits.map(w => ({ ...w, files: [...(w.files || [])] })),
         skipped: tickets.filter(n => !selected.includes(n))
       });
+    } else if (request.kind === 'fix') {
+      const { tickets, still, work_branch: branch } = request;
+      if (!Array.isArray(tickets) || tickets.length !== 1 || !Number.isSafeInteger(tickets[0]) || tickets[0] < 1) return 'it does not name one ticket';
+      if (!branch || typeof branch !== 'string') return 'invalid work branch';
+      const [n] = tickets, { board } = this;
+      if (!board.commands.some(c => c.id === id)) { // else carried out just before a scheduler was ended
+        const refusal = fixRefusal(this.main, board, n, still, branch);
+        if (refusal) return refusal.problem;
+        if (!this.activeEntries().length) engineUsage.clearOut(this.main);
+        const old = board.tickets.find(t => t.ticket === n);
+        this.queue(id, [n], branch, { parents: [], options, waits: [], skipped: [], rerun: [n],
+          play: { commit: old.state === 'merged' ? old.commit : old.play.commit, attempts: still ? attemptsAt(this.main, n) : 0 } });
+      }
     } else return `its kind is ${request.kind}`;
     this.held.clear();
     this.outOfUsage = null;
@@ -440,7 +511,8 @@ class Scheduler {
       if (options.shutdown) { delete c.shutdown_guard; delete c.shutdown_error; }
     }
   }
-  queue(id, tickets, workBranch, { parents, waits, options, skipped, rerun }) {
+  // play: for a play-test fix, { commit, attempts }: the ticket's merged commit, and the attempts at this problem so far
+  queue(id, tickets, workBranch, { parents, waits, options, skipped, rerun, play }) {
     const { board } = this;
     if (board.commands.some((c) => c.id === id)) return; // carried out just before a scheduler was ended
     const there = (n) => !rerun.includes(n) && board.tickets.some((t) => t.ticket === n && !['blocked', 'out_of_usage'].includes(t.state));
@@ -453,7 +525,8 @@ class Scheduler {
     this.addOptions(resumed, options);
     board.commands.push({ id, requested: now, tickets: owned, expanded_parents: parents, options,
       already_on_board: [...skipped, ...tickets.filter(n => !owned.includes(n))] });
-    for (const t of before.filter(t => t.state === 'blocked')) {
+    // A command that is still to be reported needs what its ticket was.
+    for (const t of before.filter(t => t.state === 'blocked' || (play && t.state === 'merged'))) {
       const previous = board.commands.find(c => c.id === t.command);
       if (previous && !previous.report) {
         (previous.archived ||= {})[t.ticket] = { t, state: readJson(places(this.main, t.ticket).state) };
@@ -485,15 +558,17 @@ class Scheduler {
         board.tickets.push(previous);
         continue;
       }
+      // A play-test fix that was blocked and is queued again is still one.
+      const fixing = play || (old?.state === 'blocked' && old.play && { ...old.play, attempts: 0 });
       board.tickets.push({ ticket, title: '', command: id, state: 'waiting', step: null,
-        ...(rerun.includes(ticket) ? { rerun: true } : {}),
+        ...(fixing ? { play: fixing } : rerun.includes(ticket) ? { rerun: true } : {}),
         waits_for: null, // { tickets, files, why }: what it waits for, and files of the user's that are in the way
-        waits_on: [...(old?.waits_on || []), ...waitsOf(ticket)], blocked_by: [],
+        waits_on: [...(!play && old?.waits_on || []), ...waitsOf(ticket)], blocked_by: [],
         reason: null, problems: [], how_to_clear: [], // of a ticket that ended without being merged
-        work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: false, report: null,
+        work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: !!(play && old.removing), report: null,
         queued: now, started: null, finished: null });
       this.issueBlockers.delete(ticket);
-      if (old) this.mergeAgain(board.tickets.at(-1), old.state === 'blocked');
+      if (old && !play) this.mergeAgain(board.tickets.at(-1), old.state === 'blocked');
     }
     this.log(`queued ${tickets.map((n) => `#${n}`).join(', ')} as ${id}${fresh.length < tickets.length ? `; already on the board: ${tickets.filter(there).filter((n) => !fresh.includes(n)).map((n) => `#${n}`).join(', ')}` : ''}`);
   }
@@ -791,10 +866,12 @@ class Scheduler {
       Object.assign(entry, { state: 'running', step: 'start', waits_for: null,
         watching: this.watches(entry), started: resume ? entry.started : new Date().toISOString() });
       this.save();
+      if (entry.play && !resume) await this.removeMerged(entry, at);
       this.log(`starting a runner for #${entry.ticket}`);
       await this.runner('start', entry.ticket, ...(entry.work_branch ? ['--branch', entry.work_branch] : []),
         ...(base ? ['--base', base] : []), ...(entry.command ? ['--command', entry.command] : []),
-        ...(resume ? ['--resume-run'] : []), ...(entry.rerun ? ['--rerun'] : []), ...(entry.watching ? ['--watch'] : []));
+        ...(resume ? ['--resume-run'] : []), ...(entry.rerun ? ['--rerun'] : []),
+        ...(entry.play && !resume ? ['--play-fix', entry.play.attempts] : []), ...(entry.watching ? ['--watch'] : []));
     }
     delete entry.resume_runner;
     await this.untilFree(at, () => {
@@ -809,6 +886,20 @@ class Scheduler {
     if (s.status !== 'done') return this.endUnfinished(entry, at, s);
     Object.assign(entry, { state: 'merging', step: 'merge' });
     this.save();
+  }
+
+  // A play-test fix can come before the worktree of the merged run could be removed.
+  async removeMerged(entry, at) {
+    const mergedOne = fs.existsSync(path.join(at.worktree, '.git')) && git(at.worktree, 'rev-parse', 'HEAD').out === entry.play.commit;
+    if (!entry.removing && !mergedOne) return;
+    try {
+      await removeWorktree(at, { commit: entry.play.commit, begun: entry.removing, state: entry, log: this.log,
+        onBegin: () => { entry.removing = true; this.save(); } });
+      entry.removing = false;
+    } catch (e) {
+      throw Object.assign(new Blocked(`the worktree of its merged run can't be removed: ${e.message}`), { howToClear: [
+        `Remove ${slashes(at.worktree)} (git worktree remove), then queue the ticket again`] });
+    }
   }
 
   // Its runner ended, but not as done.
@@ -1051,17 +1142,21 @@ async function schedule(main, answer, warning) {
 const [command, ...given] = process.argv.slice(2);
 const parents = [], waits = [], numbers = [], ready = [], explicit = [];
 const options = {};
-let bad = false, currentBranch = false;
+let bad = false, currentBranch = false, still = false, saved = false;
 for (let i = 0; i < given.length && !bad;) {
   const arg = given[i];
   if (command === 'resume' && arg === '--current-branch') {
     currentBranch = true;
     i++;
-  } else if (['queue', 'resume'].includes(command) && ['--watch', '--no-watch', '--shutdown'].includes(arg)) {
+  } else if (command === 'fix' && ['--still', '--saved'].includes(arg)) {
+    if (arg === '--still') still = true;
+    else saved = true;
+    i++;
+  } else if (['queue', 'resume', 'fix'].includes(command) && ['--watch', '--no-watch', '--shutdown'].includes(arg)) {
     if (arg === '--shutdown') options.shutdown = true;
     else options.watch = arg === '--watch';
     i++;
-  } else if (['queue', 'resume'].includes(command) && ['--mode', '--engine', '--fallback', '--usage-since'].includes(arg)) {
+  } else if (['queue', 'resume', 'fix'].includes(command) && ['--mode', '--engine', '--fallback', '--usage-since'].includes(arg)) {
     const value = given[i + 1];
     if (!value) { bad = true; break; }
     if (arg === '--mode') options.mode = value;
@@ -1089,13 +1184,17 @@ for (let i = 0; i < given.length && !bad;) {
     if (!wait) { bad = true; break; }
     waits.push(wait);
     i += 2;
-  } else if (command === 'queue' && /^#?[1-9]\d*$/.test(arg)) {
+  } else if ((command === 'queue' || (command === 'fix' && !numbers.length)) && /^#?[1-9]\d*$/.test(arg)) {
     numbers.push(Number(arg.replace('#', '')));
     i++;
   } else { bad = true; break; }
 }
 if (command === 'queue' && !bad && numbers.length && validOptions(options)) {
   printAnswer(ask('queue', { tickets: [...new Set(numbers)], parents, waits, options, ready, explicit }), 'Not queued');
+} else if (command === 'fix' && !bad && numbers.length && validOptions(options)) {
+  const words = saved ? null : fs.readFileSync(0, 'utf8');
+  if (saved || words.trim()) printAnswer(ask('fix', { tickets: numbers, options, still, words }), 'Not started');
+  else printUsage(__filename);
 } else if (command === 'resume' && !bad && validOptions(options)) {
   printAnswer(ask('resume', { options, currentBranch }), 'Not resumed');
 } else if (command === '_run' && given.length === 1) {
