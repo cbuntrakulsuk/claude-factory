@@ -99,6 +99,7 @@ case "${FAKE_MODE:-success}" in
     node "$here/fake-tree.js" ${again[@]+"${again[@]}"} "$out/beat-native" bash -c 'bash "$1" "$2" "$3"; true' _ \
       "$out/script.sh" "$here/fake-tree.js" "$out/beat-nested" &
     # The worker itself, so a test can see whether it still runs too.
-    for _ in $(seq 1 900); do printf . >> "$out/beat-worker"; sleep 0.2; done ;;
+    for _ in $(seq 1 3000); do printf . >> "$out/beat-worker"; sleep 0.2; done
+    : > "$out/expired" ;; # as in fake-tree.js
 esac
 exit 0

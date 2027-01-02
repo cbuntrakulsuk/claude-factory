@@ -1029,12 +1029,12 @@ S
   # survivors <step dir>: what still runs of the step's process tree and of what the worker started
   survivors() { node "$here/survivors.js" "$1/step-tree.pids" "$1"/beat-*.pids 2>&1; }
   beats() { (cd "$1" && for f in beat-*; do printf '%s=%s ' "$f" "$(wc -c < "$f")"; done); }
-  stopped() { # stopped <step dir> <deadline>: its worker and all it started are gone, and were ended
-    local dir=$1 deadline=$2 before after left tries=0
+  stopped() { # stopped <step dir>: its worker and all it started are gone, and none of them by itself
+    local dir=$1 before after left tries=0
     until left=$(survivors "$dir"); [ -z "$left" ] || [ "$tries" -ge 5 ]; do sleep 1; tries=$((tries + 1)); done
     before=$(beats "$dir"); sleep 2; after=$(beats "$dir")
-    out="still running: ${left:-nothing}; beats before: $before after: $after; $((deadline - SECONDS))s before the deadline"
-    [ -z "$left" ] && [ "$before" = "$after" ] && [ "$SECONDS" -lt "$deadline" ]
+    out="still running: ${left:-nothing}; beats before: $before after: $after; $([ ! -e "$dir/expired" ] || echo 'some ended by themselves')"
+    [ -z "$left" ] && [ "$before" = "$after" ] && [ ! -e "$dir/expired" ]
   }
   snapshot_step() {
     # Include the intermediate shell processes in the check, each with its start time. The busy
@@ -1055,9 +1055,6 @@ S
   }
   for round in 1 2 3 4 5; do
     V=$((180 + round))
-    # The victim and its descendants run for at least three minutes on their own, so what is gone
-    # before this was ended.
-    stop_deadline=$((SECONDS + 170))
     ask queue "$V"
     expect "round $round: the victim starts" has "$out" '"ok":true'
     victim_up() { [ -f "$tmp/out/victim-$V.path" ] && d=$(cat "$tmp/out/victim-$V.path") && [ -s "$d/beat-worker" ] && [ -s "$d/beat-child" ] && [ -s "$d/beat-script" ] && [ -s "$d/beat-native" ] && [ -s "$d/beat-nested" ] && [ -s "$d/worker.pid" ]; }
@@ -1073,7 +1070,7 @@ S
     taskkill //F //T //PID "$step_pid" > "$vdir/taskkill.txt" 2>&1
     victim_done() { [ ! -e "$runs/$V/runner.lock" ] && [ "$(get "$runs/$V/state.json" 's.status')" = blocked ]; }
     expect "round $round: the ticket ended" wait_until victim_done
-    expect "round $round: its worker and everything it started ended" stopped "$vdir" "$stop_deadline"
+    expect "round $round: its worker and everything it started ended" stopped "$vdir"
     expect "round $round: the other tickets kept running" bystanders_up
   done
   touch "$tmp/answers/171.go" "$tmp/answers/172.go"

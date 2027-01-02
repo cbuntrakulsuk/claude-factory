@@ -196,7 +196,7 @@ wait "${runner_pids[0]}"; rc=$?
 wait
 } 2>/dev/null
 expect "a stopped runner exits 143"      is "$rc" 143
-# Everything here would end by itself after 3 minutes.
+# Everything here would end by itself after 10 minutes.
 expect "all ended long before they would" [ $((SECONDS - cases_started)) -lt 120 ]
 sleep 8
 sizes() { local f; for f in "$tmp"/*/beat-*; do printf '%s=%s\n' "${f#"$tmp"/}" "$(size "$f")"; done; }
