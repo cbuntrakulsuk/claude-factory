@@ -1022,20 +1022,19 @@ S
       [ -f "$runs/171/runner.lock" ] && [ -f "$runs/172/runner.lock" ]
   }
   expect "two tickets run while the rest are tested" wait_until bystanders_up
-  alive_pids() { # alive_pids <files with pids>
-    node -e 'const fs = require("fs"), pids = new Set(process.argv.slice(1).flatMap(f => fs.readFileSync(f, "utf8").trim().split(/\s+/)).filter(Boolean)); for (const p of [...pids]) { try { process.kill(Number(p), 0); } catch (e) { if (e.code === "ESRCH") pids.delete(p); } } console.log(pids.size)' "$@"
-  }
-  stopped() { # stopped <step dir>: its worker and all it started are gone
-    local dir=$1 deadline=$2 before_sizes after_sizes
-    before_sizes=$(cd "$dir" && for f in beat-*; do printf '%s=%s ' "$f" "$(wc -c < "$f")"; done)
-    sleep 2
-    after_sizes=$(cd "$dir" && for f in beat-*; do printf '%s=%s ' "$f" "$(wc -c < "$f")"; done)
-    [ "$SECONDS" -lt "$deadline" ] && [ "$before_sizes" = "$after_sizes" ] &&
-      [ "$(alive_pids "$dir/worker.pid" "$dir"/beat-*.pids "$dir/step-tree.pids")" = 0 ]
+  # survivors <step dir>: what still runs of the step's process tree and of what the worker started
+  survivors() { node "$here/survivors.js" "$1/step-tree.pids" "$1"/beat-*.pids 2>&1; }
+  beats() { (cd "$1" && for f in beat-*; do printf '%s=%s ' "$f" "$(wc -c < "$f")"; done); }
+  stopped() { # stopped <step dir> <deadline>: its worker and all it started are gone, and were ended
+    local dir=$1 deadline=$2 before after left tries=0
+    until left=$(survivors "$dir"); [ -z "$left" ] || [ "$tries" -ge 5 ]; do sleep 1; tries=$((tries + 1)); done
+    before=$(beats "$dir"); sleep 2; after=$(beats "$dir")
+    out="still running: ${left:-nothing}; beats before: $before after: $after; $((deadline - SECONDS))s before the deadline"
+    [ -z "$left" ] && [ "$before" = "$after" ] && [ "$SECONDS" -lt "$deadline" ]
   }
   snapshot_step() {
-    # Include the intermediate shell processes in the check. The busy worker also
-    # records the PIDs of descendants that start after this snapshot.
+    # Include the intermediate shell processes in the check, each with its start time. The busy
+    # worker also records the descendants that start after this snapshot.
     FACTORY_TEST_STEP_PID="$1" powershell.exe -NoProfile -NonInteractive -Command '
       $ErrorActionPreference = "Stop"
       $pids = [Collections.Generic.HashSet[int]]::new()
@@ -1045,13 +1044,16 @@ S
         $before = $pids.Count
         foreach ($p in $all) { if ($pids.Contains([int]$p.ParentProcessId)) { $null = $pids.Add([int]$p.ProcessId) } }
       } while ($pids.Count -gt $before)
-      $pids
+      foreach ($p in $all) {
+        if ($pids.Contains([int]$p.ProcessId)) { "$($p.ProcessId) $(([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds())" }
+      }
     ' > "$2/step-tree.pids"
   }
   for round in 1 2 3 4 5; do
     V=$((180 + round))
-    # The victim and its descendants run for at least three minutes on their own.
-    stop_deadline=$((SECONDS + 90))
+    # The victim and its descendants run for at least three minutes on their own, so what is gone
+    # before this was ended.
+    stop_deadline=$((SECONDS + 170))
     ask queue "$V"
     expect "round $round: the victim starts" has "$out" '"ok":true'
     victim_up() { [ -f "$tmp/out/victim-$V.path" ] && d=$(cat "$tmp/out/victim-$V.path") && [ -s "$d/beat-worker" ] && [ -s "$d/beat-child" ] && [ -s "$d/beat-script" ] && [ -s "$d/beat-native" ] && [ -s "$d/beat-nested" ] && [ -s "$d/worker.pid" ]; }
@@ -1062,7 +1064,9 @@ S
     expect "round $round: its runner is known" wait_until victim_known
     step_pid=$(victim_pid)
     expect "round $round: snapshot its process tree" snapshot_step "$step_pid" "$vdir"
-    expect "round $round: force-kill succeeds" taskkill //F //T //PID "$step_pid"
+    [ "$round" != 1 ] || expect "the check sees them while they run" has "$(survivors "$vdir")" fake-tree.js
+    # Its exit code says nothing here: it also fails when a process ends just before its turn.
+    taskkill //F //T //PID "$step_pid" > "$vdir/taskkill.txt" 2>&1
     victim_done() { [ ! -e "$runs/$V/runner.lock" ] && [ "$(get "$runs/$V/state.json" 's.status')" = blocked ]; }
     expect "round $round: the ticket ended" wait_until victim_done
     expect "round $round: its worker and everything it started ended" stopped "$vdir" "$stop_deadline"
