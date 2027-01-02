@@ -280,7 +280,9 @@ deny_always=(
   'Bash(git commit --amend:*)'
   'Bash(gh pr:*)' 'Bash(gh issue edit:*)' 'Bash(gh issue close:*)' 'Bash(gh issue comment:*)'
   'Bash(gh issue create:*)' 'Bash(gh issue delete:*)' 'Bash(gh repo:*)' 'Bash(gh api:*)' 'Bash(gh label:*)'
-  'Bash(gh release:*)' 'Bash(rm:*)' 'Bash(rmdir:*)')
+  'Bash(gh release:*)' 'Bash(rm:*)' 'Bash(rmdir:*)'
+  # Claude can start this skill by itself, and a worker told to implement a ticket must not queue it.
+  'Skill(factory:run)' 'Skill(factory:run *)')
 no_write=(Edit Write NotebookEdit 'Bash(git add:*)' 'Bash(git commit:*)')
 
 case "$role" in

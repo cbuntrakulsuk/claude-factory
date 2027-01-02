@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Tickets can be started from conversation: "let's start on #123" gets a short read of the ticket and one
+  question, then queues it. Plain words map to the options, and "how is it going?" is answered from the
+  board and the ticket's report. Typed `/factory:run` commands don't ask the new question, and no longer
+  ask whether to resume when the scheduler is already working. Background workers can't start tickets.
+  `setup` and `config` still have to be typed. `docs/conversation-checks.md` lists phrases to check by hand.
 - Asking again for a ticket that ran out of usage keeps the new options and waits, and starts it from the
   beginning if its worktree was removed. A resumed fix that changes nothing is followed by another fix
   round, or blocks the ticket, instead of a review of no changes. Ready tickets that ended can run again.

@@ -1,11 +1,80 @@
 ---
 name: run
-description: "Preflight and queue GitHub tickets for the background factory. The scheduler runs the workers, merges passing tickets, and writes one combined report."
-disable-model-invocation: true
+description: "Start GitHub tickets in the background factory, or say how they are going. Use when the user asks to start, work on, continue or queue an issue (\"let's start on #123\", \"also start #130\", \"start 123 and 124, skip testing\"), or asks how the factory's tickets are going (\"how's #123 doing?\"). Don't use it when they only talk about an issue: what it says, whether it is a good idea, planning, editing or reviewing it."
 ---
 
 Queue the work from the project's main checkout. Let the scheduler run the tickets. Read its JSON
 receipt and end the turn after acknowledging the request.
+
+## What the user wants
+
+Go by the user's own message:
+
+- **They typed `/factory:run`**: follow **Arguments** and everything after it. Skip **The ticket read**.
+- **They asked in conversation to start, work on or continue tickets**: turn their words into arguments
+  (**Plain words**), then give **The ticket read** before queuing.
+- **They asked how things are going**: follow **Status** only. It starts nothing.
+- **Anything else**, such as "what does #123 say?" or "is #123 worth doing?": answer it and start
+  nothing. If you can't tell whether they want it started, ask.
+
+Start only the tickets they named. Never add a blocker, a related ticket or the rest of the queue
+yourself. If they described a ticket without its number, find it with `gh issue list --search`, and ask
+if more than one fits. If there is no such ticket, say the factory needs one and start nothing.
+
+## Plain words
+
+| The user says | Arguments |
+| --- | --- |
+| "start 123 and 124, skip testing" | `123 124 light` |
+| "start 123 and test it properly" | `123 full` |
+| "start 412 through 418" | `412-418` |
+| "start 123, have opus review it" | `123 reviewer=opus` |
+| "do 123 all on haiku" | `123 all=haiku` |
+| "start 123 and let me watch" | `123 watch` |
+| "start 123 and turn the computer off after" | `123 shutdown` |
+| "start everything that's ready" | `queue` |
+| "pick up where you left off" | `resume` |
+| "continue #123", "try #123 again" | `123`, not `resume`, which goes on with every unfinished ticket |
+
+Use only the options under **Arguments**. If they ask for something none of them does, say so.
+
+## The ticket read
+
+For tickets started from conversation. First read each ticket, and do steps 1, 4 and 5 of **Preflight**.
+Then reply with, for each ticket:
+
+1. What it will change, in one or two sentences. For a parent, name the sub-issues that would run.
+2. Anything unclear, missing or contradictory in it, and any open blocker. If nothing is, say so briefly.
+
+End with one question for all the tickets together: anything to steer, or go? Put anything preflight
+needs to ask, such as about uncommitted files, into that same question. Then end the turn. Queue nothing
+until they answer.
+
+Workers see the issue, not this conversation. So say in the question that you would add any change to
+the work to the issue. When they answer:
+
+- **Go**: do the rest of preflight and hand off.
+- **Options or order**, such as "skip testing": apply them and hand off, without asking again.
+- **A change to the work**: add it to the issue's body in their own words, under **Directions**, and keep
+  the rest of the body as it is (`gh issue edit <n> --body-file <file>`). Then hand off, without asking
+  again. If the edit fails, say so and don't queue that ticket.
+- **No, or not yet**: queue nothing.
+
+Skip the question, and hand off in the same turn, when they asked for `queue` or `resume`, or already said
+to go ("start #123, just go"). Then put what the ticket will change, and anything unclear, in the receipt.
+Still ask what preflight needs to ask.
+
+## Status
+
+Read `.factory/runs/status/board.json` and answer in a few lines: what is running and on which `step`,
+what is waiting and why (`waits_for.why`, and any `waits_for.files` in the way), and what needs the user,
+such as a ticket that is blocked or out of usage (`reason`). Leave out tickets of older, finished commands
+unless asked. With no board, nothing has been queued here. If `scheduler` is null and tickets are
+unfinished, say that nothing is running now and that they can ask to resume.
+
+For one ticket, read the file its board entry names in `report`. Until it has one, answer from the board
+entry. Never read logs, step output or the worktree for this: no `.log`, `.jsonl`, `.result.json` or
+`.runner.txt` files. If the board and report don't answer it, say so.
 
 ## Arguments
 
@@ -49,8 +118,9 @@ unfinished commands, including their previous overrides unless the user replaced
 5. Check `.factory/runs/state.json` for an older run with tickets other than `done`, `blocked`,
    or `skipped`. The reply hook reports the saved state once. Preserve the file. If `resume` has
    only that older state to resume, explain that this scheduler cannot resume it. For current
-   work use `.factory/runs/status/board.json`. With unfinished work on this branch and no explicit
-   `resume`, ask once whether to resume it or queue the new selection.
+   work use `.factory/runs/status/board.json`. If its `scheduler` isn't null, that work is going on: queue
+   the new selection beside it, without asking. If it is null, there is unfinished work on this
+   branch and no explicit `resume`, ask once whether to resume it or queue the new selection.
 
 ## Select and order tickets
 

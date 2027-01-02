@@ -62,10 +62,19 @@ expect "default turn limit 200"          file_has "$tmp/out/args.txt" '200'
 expect "denies git push"                 file_has "$tmp/out/args.txt" 'Bash(git push:*)'
 expect "denies git add -A"               file_has "$tmp/out/args.txt" 'Bash(git add -A:*)'
 expect "denies bare git add ."           file_has "$tmp/out/args.txt" 'Bash(git add .),'
+expect "a worker can't queue tickets"     file_has "$tmp/out/args.txt" 'Skill(factory:run),Skill(factory:run *)'
 expect "sends the role prompt"           file_has "$tmp/out/stdin.txt" '# Factory implementer'
 expect "sends the task"                  file_has "$tmp/out/stdin.txt" 'Do the thing for #12.'
 expect "notes a missing project file"    file_has "$tmp/out/stdin.txt" 'no .factory/project.md'
 expect "run output is git-ignored"       is "$(git -C "$repo" status --short --untracked-files=all)" ""
+
+echo "Which skills Claude can start without a typed command"
+typed_only() { # in the frontmatter only
+  awk '{ sub(/\r$/, "") } /^---$/ { if (++n == 2) exit } n == 1' "$here/../skills/$1/SKILL.md" | grep -qx 'disable-model-invocation: true'
+}
+expect "run can start from conversation" eval '! typed_only run'
+expect "setup has to be typed"           typed_only setup
+expect "config has to be typed"          typed_only config
 
 echo "Inherited Claude Code session variables are cleared"
 out=$(cd "$repo" && CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=sdk-ts ANTHROPIC_BASE_URL=https://inherited.invalid \

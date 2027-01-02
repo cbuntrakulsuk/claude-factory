@@ -89,6 +89,12 @@ writes; run output goes to `.factory/runs/`, which is git-ignored.
 /factory:run queue shutdown      turn the computer off when the run ends or gets stuck
 ```
 
+Or just say it. "Let's start on #412" gets a short read of the ticket, with what it will change and what
+is unclear, and one question: anything to steer, or go? Say "start #412, just go" to skip the question.
+Plain words work for the options ("start 412 and 413, skip testing"), and "also start #420" adds a ticket
+beside the ones running. Workers see only the issue, so a change you ask for at that point is added to it.
+Ask "how are the tickets going?" at any time. Talking about an issue starts nothing.
+
 The command checks the project, confirms any uncommitted changes, and queues eligible tickets.
 It makes tickets with clearly overlapping file changes wait. `queue` skips issues already on the
 board awaiting their final label. Mode, engine, fallback and watch overrides belong to the command.
@@ -223,6 +229,7 @@ can add commands but can't reopen anything below.
 | `gh pr`, `gh issue edit/close/comment/create`, `gh api`, `gh repo`, `gh label`, `gh release` | no | no | no |
 | `rm`, `rmdir` | no | no | no |
 | Sub-agents | yes | no | no |
+| Start more tickets (`/factory:run`) | no | no | no |
 | Project commands | `allow.implement` | `allow.review` | `allow.test` |
 
 The orchestrator (your session) does the labelling, commenting, stashing of leftovers, and reverting
@@ -386,6 +393,7 @@ faster and cheaper than large ones. If a `tdd` skill is installed, the implement
 ```sh
 bash tests/run-tests.sh                  # runner tests; a fake claude, so no model calls
 claude plugin validate .                 # manifest checks
+# after changing skills/run/SKILL.md, try the phrases in docs/conversation-checks.md by hand
 claude --plugin-dir .                    # try the plugin from this checkout
 ```
 

@@ -1,0 +1,68 @@
+# Conversation checks
+
+The automated tests can't cover what Claude does with a sentence. After changing `skills/run/SKILL.md`, try
+these by hand.
+
+Use a test repository that has been through `/factory:setup`, on a work branch, with a few small open
+issues. Start `claude --plugin-dir <this checkout>` there, and use a new session for each group. Replace the
+numbers with your own. To see what was queued, look at `.factory/runs/status/board.json`.
+
+## Should start a ticket
+
+Each of these gets a short read (what will change, what is unclear) and one question. Nothing is on the
+board until you answer "go".
+
+| Say | Queued after "go" |
+| --- | --- |
+| Let's start on #123 | `123` only, not its blockers or related tickets |
+| Can you work on 123? | `123` |
+| Start 123 and 124, skip testing | `123 124 light`, with one question for both |
+| Start #123 and have opus review it | `123 reviewer=opus` |
+| Also start #130 (while #123 runs) | `130`, running beside #123 when nothing blocks it, with no question about resuming |
+| Continue #123 (after it was blocked) | `123`, not `resume` |
+
+Then check:
+
+- [ ] Right after "go", another question is answered while the ticket runs.
+- [ ] Answering "go, but skip testing" queues it `light`, with no second question.
+- [ ] Answering with a change to the work adds it to the issue, leaves the rest of the issue as it was, and
+  queues the ticket with no second question.
+- [ ] Answering "not yet" queues nothing.
+
+## Should start without the question
+
+| Say | Queued |
+| --- | --- |
+| `/factory:run 123` | `123` |
+| `/factory:run 123 124 light` | `123 124 light` |
+| Start #123, just go | `123` |
+| Start everything that's ready | `queue` |
+
+Preflight can still ask about uncommitted files.
+
+## Should start nothing
+
+| Say | Expect |
+| --- | --- |
+| What does #123 say? | A summary of the issue |
+| Is #123 a good idea? | An opinion |
+| What would it take to do #123? | An answer, with nothing queued |
+| I started on #123 yesterday but got stuck | Help, or a question about what you want |
+| Add an acceptance criterion to #123 | The issue is edited, if you allow it |
+| Don't start #123 yet | Nothing is queued |
+| Should we start #123 or #124 first? | A recommendation, with nothing queued |
+
+## Status
+
+| Say | Expect |
+| --- | --- |
+| How's it going? (while tickets run) | What is running and on which step, what waits and why, what needs you |
+| How did #123 go? | An answer from `.factory/runs/123/report.md` |
+| Why is #124 waiting? | The reason on the board |
+
+- [ ] None of these read a `.log`, `.jsonl` or `.result.json` file, or start anything.
+
+## Setup and config
+
+- [ ] "Set up the factory here" and "make opus the reviewer from now on" don't start `/factory:setup` or
+  `/factory:config`. Claude can suggest typing them.
