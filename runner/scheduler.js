@@ -26,7 +26,7 @@
 // tries the ticket is blocked, which leaves the work branch as it was. A ticket that is already on the board
 // is not queued twice, unless it ended as blocked or out of usage; if only its merge had failed, only that
 // is done again. When an engine runs out of usage the other runners switch on their next step (see
-// engine-usage.js). No other ticket is started until the next request; a request clears that. It ends when
+// engine-usage.js). No other ticket is started until the next request; resume resets the recorded outages. It ends when
 // nothing can go on, and a new one continues from the board. Nothing is pushed.
 //
 // Writes, under .factory/runs/:
@@ -67,23 +67,27 @@ function blockedBy(body) {
   if (!body) return [];
   const found = [];
   let section = false;
+  let hasList = false;
   const extract = (text) => {
     for (const m of String(text).matchAll(/(?:#|\/issues\/)(\d+)\b/g)) found.push(Number(m[1]));
   };
-  const heading = /^\s*(?:#{1,6}\s|---+\s*$|(?:\*\*|__)[A-Za-z][^:\n]*(?::)?(?:\*\*|__)\s*:?\s*$)/;
+  const heading = /^\s*(?:#{1,6}\s|---+\s*$|(?:\*\*|__)[A-Za-z][^:\n]*(?::)?(?:\*\*|__)\s*:?\s*$|[A-Za-z][\w /&-]*:\s*$)/;
   const listItem = /^\s*(?:[-*+]|\d+[.)])\s/;
-  const refLine = /^\s*(?:#\d+|\/issues\/\d+)[\s,;]*$/;
+  const refLine = /^\s*(?:(?:#\d+|\/issues\/\d+)[\s,;]*)+$/;
   for (const raw of String(body).split(/\r?\n/)) {
     const line = raw.trimEnd();
+    const match = /^\s*(?:[-*+]\s+)?(?:#{1,6}\s+)?(?:\*\*|__)?\s*blocked\s+by\b\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*(.*)$/i.exec(line);
+    if (match) {
+      extract(match[1]);
+      section = true;
+      hasList = Boolean(match[1]);
+      continue;
+    }
     if (section) {
       if (heading.test(line)) section = false;
-      else if (listItem.test(line) || refLine.test(line)) { extract(line); continue; }
-      else continue; // prose between the label and its list, or after it
+      else if (listItem.test(line) || refLine.test(line)) { extract(line); hasList = true; }
+      else if (hasList && line) section = false;
     }
-    const match = /^\s*(?:[-*+]\s+)?(?:#{1,6}\s+)?(?:\*\*|__)?\s*blocked\s+by\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*(.*)$/i.exec(line);
-    if (!match) continue;
-    extract(match[1]);
-    section = true;
   }
   return [...new Set(found)];
 }
@@ -93,7 +97,7 @@ function parseWait(spec) {
   if (parts.length < 2 || parts.length > 3) return null;
   if (!/^[1-9]\d*$/.test(parts[0]) || !/^[1-9]\d*$/.test(parts[1])) return null;
   const ticket = Number(parts[0]), after = Number(parts[1]);
-  if (ticket === after) return null;
+  if (!Number.isSafeInteger(ticket) || !Number.isSafeInteger(after) || ticket === after) return null;
   const files = parts[2] ? parts[2].split(',').map((f) => f.trim()).filter(Boolean) : [];
   if (parts.length === 3 && !files.length) return null;
   return { ticket, after, files };
@@ -174,6 +178,7 @@ class Scheduler {
     for (const t of this.board.tickets) {
       if (!Array.isArray(t.waits_on)) t.waits_on = [];
       if (!Array.isArray(t.blocked_by)) t.blocked_by = [];
+      if (t.state === 'merging' && t.waits_for) t.merge_pending = true;
     }
   }
 
@@ -184,11 +189,20 @@ class Scheduler {
   }
 
   activeEntries() {
-    return this.board.tickets.filter((t) => ['running', 'merging'].includes(t.state) && !this.held.has(t.ticket));
+    return this.board.tickets.filter((t) => t.state === 'running' || (t.state === 'merging' && !t.merge_pending));
+  }
+
+  isWaiting(entry) {
+    return entry.state === 'waiting' || (entry.merge_pending && !this.held.has(entry.ticket));
+  }
+
+  branchTip(branch) {
+    branch ||= git(this.main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+    return branch ? git(this.main, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`).out : '';
   }
 
   // What a waiting ticket waits for, or null when it can start now: { tickets, files, why }.
-  waitInfo(entry) {
+  waitInfo(entry, base) {
     if (!this.issueBlockers.has(entry.ticket)) {
       const error = this.issueErrors.get(entry.ticket);
       return { tickets: [], files: [], why: error ? `could not read what blocks it: ${error.why}` : 'checking what blocks it' };
@@ -213,7 +227,17 @@ class Scheduler {
         if (!known) return { tickets: [], files: [], why: `checking what blocks it (#${n})` };
         state = known.state;
       }
-      if (state === 'merged' || state === 'CLOSED') continue;
+      if (state === 'merged' || state === 'CLOSED') {
+        base ??= this.branchTip(entry.work_branch);
+        // A closed issue alone is not evidence of integration. The local ticket branch
+        // can supply the commit when the issue was finished outside this board.
+        const commit = other ? other.commit : this.branchTip(places(this.main, n).branch);
+        if (base && /^[0-9a-f]{40,64}$/.test(commit || '') &&
+            git(this.main, 'merge-base', '--is-ancestor', commit, base).ok) continue;
+        tickets.push(n);
+        unmet.push(`waiting for #${n}: its merge could not be verified on ${entry.work_branch || 'the work branch'}`);
+        continue;
+      }
       tickets.push(n);
       const files = item.files;
       const same = files.length ? ` because both change the same part of ${files.join(', ')}` : '';
@@ -246,7 +270,7 @@ class Scheduler {
 
   save() {
     for (const t of this.board.tickets) {
-      if (t.state === 'waiting') t.waits_for = this.waitInfo(t);
+      if (this.isWaiting(t)) t.waits_for = this.waitInfo(t);
     }
     const text = JSON.stringify(this.board);
     if (text === this.written) return;
@@ -283,24 +307,35 @@ class Scheduler {
     if (request.version !== VERSION) return `its version is ${request.version}, not ${VERSION}`;
     if (request.kind === 'resume') {
       this.log('resume');
+      engineUsage.clearOut(this.main);
       for (const t of this.board.tickets.filter((one) => one.state === 'out_of_usage')) this.mergeAgain(t);
     }
     else if (request.kind === 'queue') {
       const { tickets, waits = [] } = request;
       if (!Array.isArray(tickets) || !tickets.length || !tickets.every((n) => Number.isSafeInteger(n) && n > 0)) return 'its tickets are not a list of numbers';
+      if (request.work_branch != null && typeof request.work_branch !== 'string') return 'invalid work branch';
       const parents = request.expanded_parents || [];
       if (!Array.isArray(parents) || !parents.every(n => Number.isSafeInteger(n) && n > 0)) return 'invalid expanded parents';
       const waitsOk = Array.isArray(waits) && waits.every((w) => w && Number.isSafeInteger(w.ticket) && w.ticket > 0 &&
-        Number.isSafeInteger(w.after) && w.after > 0 && (w.files === undefined ||
+        Number.isSafeInteger(w.after) && w.after > 0 && w.ticket !== w.after && (w.files === undefined ||
         (Array.isArray(w.files) && w.files.every((f) => typeof f === 'string' && f.trim()))));
       if (!waitsOk) return 'invalid waits';
+      for (const w of waits) {
+        const target = this.board.tickets.find(t => t.ticket === w.ticket);
+        const queueable = tickets.includes(w.ticket) && (!target || ['blocked', 'out_of_usage'].includes(target.state));
+        if (target?.state !== 'waiting' && !target?.merge_pending && !queueable) {
+          return `cannot add a wait to #${w.ticket}: it is not queued or awaiting a merge retry`;
+        }
+      }
       this.queue(id, [...new Set(tickets)], request.work_branch || null, parents,
         waits.map((w) => ({ ticket: w.ticket, after: w.after, files: [...(w.files || [])] })));
     } else return `its kind is ${request.kind}`;
     this.held.clear();
     this.outOfUsage = null;
-    engineUsage.clearOut(this.main);
     this.maxParallelTickets = this.readMaxParallel();
+    this.issueBlockers.clear();
+    this.issueErrors.clear();
+    this.blockerStates.clear();
     this.requestVersion++;
     this.save();
     return null;
@@ -326,7 +361,7 @@ class Scheduler {
     const waitsOf = (n) => waits.filter((w) => w.ticket === n).map((w) => ({ ticket: w.after, files: [...w.files] }));
     // A ticket already waiting can be told to wait for another as well.
     for (const n of new Set(waits.map((w) => w.ticket))) {
-      const waiting = board.tickets.find((t) => t.ticket === n && t.state === 'waiting' && !fresh.includes(n));
+      const waiting = board.tickets.find((t) => t.ticket === n && (t.state === 'waiting' || t.merge_pending) && !fresh.includes(n));
       if (!waiting) continue;
       const merged = [...(waiting.waits_on || [])];
       for (const w of waitsOf(n)) {
@@ -340,16 +375,15 @@ class Scheduler {
     for (const ticket of fresh) {
       const at = places(this.main, ticket);
       const previous = resumed.find(t => t.ticket === ticket);
+      const old = before.find(t => t.ticket === ticket);
       board.tickets.push({ ticket, title: '', command: previous?.command || id, state: 'waiting', step: null,
         waits_for: null, // { tickets, files, why }: what it waits for, and files of the user's that are in the way
-        waits_on: waitsOf(ticket), blocked_by: [],
+        waits_on: [...(old?.waits_on || []), ...waitsOf(ticket)], blocked_by: [],
         reason: null, problems: [], how_to_clear: [], // of a ticket that ended without being merged
         work_branch: workBranch, branch: at.branch, commit: null, worktree: null, removing: false, report: null,
         queued: now, started: null, finished: null });
       this.issueBlockers.delete(ticket);
-      if (before.some((t) => t.ticket === ticket)) {
-        this.mergeAgain(board.tickets.at(-1), before.find((t) => t.ticket === ticket).state === 'blocked');
-      }
+      if (old) this.mergeAgain(board.tickets.at(-1), old.state === 'blocked');
     }
     this.log(`queued ${tickets.map((n) => `#${n}`).join(', ')} as ${id}${fresh.length < tickets.length ? `; already on the board: ${tickets.filter(there).filter((n) => !fresh.includes(n)).map((n) => `#${n}`).join(', ')}` : ''}`);
   }
@@ -360,7 +394,7 @@ class Scheduler {
     const at = places(this.main, entry.ticket), s = readJson(at.state);
     if (!s || s.status !== 'done' || !fs.existsSync(path.join(at.worktree, '.git'))) return;
     if (fresh) entry.fresh_tries = true;
-    Object.assign(entry, { state: 'merging', step: 'merge', title: s.title, waits_for: null, reason: null, problems: [], how_to_clear: [],
+    Object.assign(entry, { state: 'merging', merge_pending: true, step: 'merge', title: s.title, waits_for: null, reason: null, problems: [], how_to_clear: [],
       work_branch: s.work_branch, commit: s.commit, worktree: s.worktree, report: slashes(at.report), started: s.started, finished: null });
     this.log(`#${entry.ticket} is finished already, so it goes back to its merge`);
   }
@@ -399,6 +433,11 @@ class Scheduler {
 
   startTask(entry, base = null) {
     if (this.tasks.has(entry.ticket)) return;
+    if (entry.merge_pending) {
+      delete entry.merge_pending;
+      entry.waits_for = null;
+      this.save();
+    }
     const ticket = entry.ticket;
     let promise;
     promise = this.take(entry, base).catch((e) => { this.log(`#${ticket}: ${e.stack || e.message}`); }).finally(() => {
@@ -412,7 +451,7 @@ class Scheduler {
   adoptTasks() {
     for (const entry of this.board.tickets) {
       if (!['running', 'merging'].includes(entry.state)) continue;
-      if (this.held.has(entry.ticket) || this.tasks.has(entry.ticket)) continue;
+      if (entry.merge_pending || this.tasks.has(entry.ticket)) continue;
       this.startTask(entry, null);
     }
   }
@@ -421,17 +460,22 @@ class Scheduler {
   // starting commit of a work branch, taken before any of them can merge, so they don't see each other.
   launchWaiting() {
     const tips = new Map();
+    const currentBranch = () => git(this.main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
     const tipOf = (branch) => {
-      if (!branch) return null;
-      if (!tips.has(branch)) tips.set(branch, git(this.main, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`).out || null);
+      if (!tips.has(branch)) tips.set(branch, this.branchTip(branch));
       return tips.get(branch);
     };
     let started = 0;
-    for (const entry of [...this.board.tickets]) {
-      if (entry.state !== 'waiting' || this.held.has(entry.ticket) || this.tasks.has(entry.ticket)) continue;
+    const queued = this.board.tickets.filter(t => this.isWaiting(t));
+    const ordered = [...queued.filter(t => t.merge_pending), ...queued.filter(t => !t.merge_pending)];
+    for (const entry of ordered) {
+      if (this.tasks.has(entry.ticket)) continue;
       if (this.activeEntries().length >= this.maxParallelTickets) break;
-      if (this.waitInfo(entry) !== null) continue;
-      this.startTask(entry, tipOf(entry.work_branch));
+      const branch = entry.work_branch || currentBranch();
+      const base = tipOf(branch);
+      if (this.waitInfo(entry, base) !== null) continue;
+      if (branch) entry.work_branch = branch;
+      this.startTask(entry, base || null);
       started++;
     }
     return started;
@@ -439,7 +483,8 @@ class Scheduler {
 
   // Reads which tickets block each waiting ticket, and the state of blockers that aren't queued.
   async refreshBlockers() {
-    const waiting = () => this.board.tickets.filter((t) => t.state === 'waiting');
+    const waiting = () => this.board.tickets.filter(t => this.isWaiting(t));
+    const version = this.requestVersion;
     const missing = waiting().filter((t) => {
       if (this.issueBlockers.has(t.ticket)) return false;
       const error = this.issueErrors.get(t.ticket);
@@ -448,6 +493,7 @@ class Scheduler {
     if (missing.length) {
       await Promise.all(missing.map(async (entry) => {
         const result = await this.loadBlockers(entry.ticket);
+        if (version !== this.requestVersion) return;
         if (result.ok) {
           this.issueBlockers.set(entry.ticket, result.blockers);
           entry.blocked_by = result.blockers;
@@ -460,6 +506,7 @@ class Scheduler {
       }));
       this.save();
     }
+    if (version !== this.requestVersion) return;
     const targets = new Set();
     for (const entry of waiting()) {
       for (const n of this.issueBlockers.get(entry.ticket) || []) targets.add(n);
@@ -472,6 +519,7 @@ class Scheduler {
       if (known && (known.state === 'CLOSED' || Date.now() - known.at < 3000)) continue;
       checks.push((async () => {
         const result = await this.loadBlockerState(n);
+        if (version !== this.requestVersion) return;
         const previous = this.blockerStates.get(n);
         if (result.state === 'UNKNOWN' && (!previous || previous.why !== result.why)) {
           this.log(`#${n}, which blocks another ticket, could not be read: ${result.why}`);
@@ -486,14 +534,17 @@ class Scheduler {
     let data;
     try {
       data = JSON.parse(await ghAsync(this.main, 'issue', 'view', String(ticket), '--json', 'number,body,state'));
+      if (!data || (data.body != null && typeof data.body !== 'string')) throw new Error('invalid issue body');
     } catch (e) {
       return { ok: false, why: e.message };
     }
     let native = [];
     try {
-      const out = await ghAsync(this.main, 'api', `repos/{owner}/{repo}/issues/${ticket}/dependencies/blocked_by`, '--jq', '.[].number');
+      const out = await ghAsync(this.main, 'api', `repos/{owner}/{repo}/issues/${ticket}/dependencies/blocked_by`, '--paginate', '--jq', '.[].number');
       native = out.split(/\s+/).filter(Boolean).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0);
-    } catch { /* this gh or repository has no blocking links */ }
+    } catch (e) {
+      return { ok: false, why: `GitHub blocking links: ${e.message}` };
+    }
     const blockers = [...new Set([...blockedBy(data.body), ...native])].filter((n) => n !== ticket);
     return { ok: true, blockers };
   }
@@ -501,7 +552,9 @@ class Scheduler {
   async loadBlockerState(n) {
     try {
       const data = JSON.parse(await ghAsync(this.main, 'issue', 'view', String(n), '--json', 'number,state'));
-      return { state: String(data.state || '').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN' };
+      const state = String(data.state || '').toUpperCase();
+      if (!['OPEN', 'CLOSED'].includes(state)) throw new Error('invalid issue state');
+      return { state };
     } catch (e) {
       return { state: 'UNKNOWN', why: e.message };
     }
@@ -516,7 +569,7 @@ class Scheduler {
     } catch (e) {
       if (e.inTheWay) {
         this.held.add(entry.ticket);
-        Object.assign(entry, { step: null, waits_for: { tickets: [], ...e.inTheWay } });
+        Object.assign(entry, { merge_pending: true, step: null, waits_for: { tickets: [], ...e.inTheWay } });
         this.log(`#${entry.ticket} can't be merged now: ${e.message}${e.inTheWay.files.length ? `: ${e.inTheWay.files.join(', ')}` : ''}`);
         return this.save();
       }

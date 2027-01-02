@@ -779,30 +779,31 @@ function foundText(state) {
     ...(state.suite_failures.length ? [`AUTOMATED: new failures: ${state.suite_failures.join('; ')}`] : [])])}\n`;
 }
 
-// Brings in what the project's other runners found out of usage, so this runner switches on its next step.
-function syncSharedOut(at, state, save, step, log) {
-  let shared;
-  try { shared = engineUsage.sharedOut(at.main); } catch { return; }
-  const missing = Object.keys(shared).filter((engine) => !state.engines_out.some((o) => o.engine === engine));
-  if (!missing.length) return;
-  const engines_out = [...state.engines_out];
-  for (const engine of missing) {
-    const record = shared[engine];
-    engines_out.push({ engine, step, why: record.why || null, next: null });
-    log(`${engine} ran out of usage in another runner${record.why ? `: ${record.why}` : ''}`);
+// Availability belongs to the current generation. The report keeps the history across resets.
+const localOut = new WeakMap();
+function usageFor(at, state) {
+  const generation = engineUsage.generation(at.main);
+  let local = localOut.get(state);
+  if (local?.generation !== generation) {
+    local = { generation, records: Object.create(null) };
+    localOut.set(state, local);
   }
-  save({ engines_out });
+  return { local, availableOut: Object.assign(engineUsage.sharedOut(at.main, generation), local.records) };
 }
 
 // The engine for a step: the role's, or when that is out of usage its fallback. Only the `fallback` setting
 // names one, so a step never moves to opus, or any other engine, that the user didn't choose for it.
-function engineLeft(settings, state, role, step) {
+function engineLeft(settings, state, role, step, availableOut, save, log) {
   const engines = [engineFor(settings, role, state.level)];
   for (;;) {
-    const engine = engines[engines.length - 1], out = state.engines_out.find((o) => o.engine === engine);
+    const engine = engines[engines.length - 1], out = availableOut[engine];
     if (!out) {
       for (const o of state.engines_out) if (engines.includes(o.engine)) o.next = o.next || engine; // for the report
       return engine;
+    }
+    if (!state.engines_out.some(o => o.engine === engine)) {
+      save({ engines_out: [...state.engines_out, { engine, step, why: out.why || null, next: null }] });
+      log(`${engine} ran out of usage in another runner${out.why ? `: ${out.why}` : ''}`);
     }
     const next = (settings.fallback || {})[engine];
     if (!next || engines.includes(next)) throw new OutOfUsage(engines, step, out.why);
@@ -893,8 +894,8 @@ async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinis
   const { at, settings, state, save, name, log } = rest;
   let earlier = null, waits = 0, waitedFor = null;
   for (let used = 1; ;) {
-    syncSharedOut(at, state, save, name, log);
-    const engine = engineLeft(settings, state, roleSetting, name);
+    const { local, availableOut } = usageFor(at, state);
+    const engine = engineLeft(settings, state, roleSetting, name, availableOut, save, log);
     if (engine !== waitedFor) [waits, waitedFor] = [0, engine];
     const result = await runStep({ ...rest, engine, resume, task: task + (from && !resume ? cutOff(at, from) : '') });
     let why, ask = null;
@@ -913,8 +914,9 @@ async function takeStep({ roleSetting, task, resume = null, fresh, from, unfinis
         save({ engines_out: [...state.engines_out, { engine, step: name, why: result.why, next: null }] });
         log(`${engine} is out of usage: ${result.why}`);
       }
+      local.records[engine] = { why: result.why };
       try {
-        engineUsage.markOut(at.main, engine, { why: result.why, step: name, ticket: at.ticket });
+        engineUsage.markOut(at.main, local.generation, engine, { why: result.why, step: name, ticket: at.ticket });
       } catch (e) { log(`could not record ${engine} as out of usage for the other runners: ${e.message}`); }
       continue;
     }

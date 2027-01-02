@@ -297,8 +297,9 @@ This queues the tickets, as one command, for the branch you are on, and returns.
 runs them as above, up to `max_parallel_tickets` at once, each in its own worktree, and merges each one that
 passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
 
-- **Order**: a ticket starts only after every ticket its **Blocked by** section (or GitHub blocking link)
-  names has merged, from a work branch that contains it. A ticket whose blocker is blocked keeps waiting,
+- **Order**: a ticket starts only when the scheduler can verify that every ticket its **Blocked by** section
+  (or GitHub blocking link) names has merged into its target branch. For a closed issue outside the board,
+  the local `factory/<number>` branch can provide that evidence. A ticket whose blocker is blocked keeps waiting,
   and one whose blocker is open and not queued isn't started; the board says which. `--wait
   <ticket>:<other>:<files>` adds the same kind of wait between two queued tickets, with the reason that both
   change the same part of `<files>` (comma-separated); it can be repeated.
@@ -320,8 +321,7 @@ passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
   a review of any pending resolution before the runner makes further changes.
 - **Out of usage**: when one runner finds an engine out of usage it is recorded for the project, and the
   other runners switch to their `fallback` on their next step. With no `fallback` left the ticket ends as
-  `out_of_usage`, no new ticket is started, and `scheduler.js resume` goes on; any request lets the engines
-  be tried again.
+  `out_of_usage` and waits for the next request. Run `scheduler.js resume` to let runners try the engines again.
 - **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
   Commit or move them, then run `scheduler.js resume`.
 - **The board**, `.factory/runs/status/board.json`, lists every ticket with its command, state (`waiting`,
@@ -362,7 +362,7 @@ passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
   status/board.json              scheduler: every ticket and command
   requests/                      scheduler: what it was asked and hasn't done yet
   ports.json                     each live worktree's FACTORY_PORT
-  engines-out/<engine>.json      engines found out of usage across the runners, cleared by a request
+  engines-out/                  shared engine outages, reset by scheduler resume
   <ticket>/worktree-setup.*      worktree_setup's output and summary, when one is set
   scheduler.lock, scheduler.log  scheduler: its process id and start time while it runs, and what it did
   report.md                      with shutdown: the final report

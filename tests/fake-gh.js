@@ -18,6 +18,7 @@ if (args[0] === 'issue' && args[1] === 'view' && args[3] === '--json') {
   console.log(JSON.stringify(Object.fromEntries(args[4].split(',').map((f) => [f, f === 'state' ? (found.state || 'open') : found[f]]))));
 } else if (args[0] === 'api' && blockedBy) {
   const found = issue(blockedBy[1]);
+  if (found.dependenciesUnavailable) fail('gh: Service Unavailable (HTTP 503)');
   const numbers = (found.blocked_by || []).map(Number);
   console.log(args.includes('--jq') ? numbers.join('\n') : JSON.stringify(numbers.map((number) => ({ number }))));
 } else if (args[0] === 'api' && parent && args[2] === '--jq' && args[3] === '.number' && args.length === 4) {

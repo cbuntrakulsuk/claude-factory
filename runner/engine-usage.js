@@ -1,44 +1,51 @@
 // engine-usage.js: which engines ran out of usage across the runners of one project.
 //
-// Each runner records an engine it found out of usage in .factory/runs/engines-out/<engine>.json, and reads
-// the folder before every step, so the other runners switch to their fallbacks on their next step instead of
-// each spending a call to find out. A request to the scheduler (queue or resume) clears it, as an engine may
-// have usage again. Written whole, one file per engine, so runners never overwrite one another's record.
+// Every step reads the current generation of shared outages. Resume starts a new generation so an
+// in-flight step from before the reset cannot overwrite an outage reported after it.
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('crypto');
 const locks = require('./process-lock.js');
-const { readJson } = require('./common.js');
+const { readJson, withoutSecrets } = require('./common.js');
 
 const folderOf = (main) => path.join(main, '.factory', 'runs', 'engines-out');
-const fileOf = (main, engine) => path.join(folderOf(main), `${engine}.json`);
+const generationFile = (main) => path.join(folderOf(main), 'generation.json');
+const engineName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function generation(main) {
+  const value = readJson(generationFile(main))?.generation;
+  return typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value) ? value : 'initial';
+}
 
 // { engine: { why, step, ticket, at } }
-function sharedOut(main) {
+function sharedOut(main, current = generation(main)) {
+  const folder = path.join(folderOf(main), current);
   let names = [];
-  try { names = fs.readdirSync(folderOf(main)); } catch { return {}; }
-  const out = {};
+  try { names = fs.readdirSync(folder); } catch { return Object.create(null); }
+  const out = Object.create(null);
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
-    const record = readJson(path.join(folderOf(main), name));
+    const record = readJson(path.join(folder, name));
     const engine = record && record.engine;
-    if (typeof engine !== 'string' || !engine) continue;
+    if (typeof engine !== 'string' || !engineName.test(engine) || name !== `${engine}.json`) continue;
     out[engine] = record;
   }
   return out;
 }
 
-function markOut(main, engine, { why, step, ticket }) {
-  fs.mkdirSync(folderOf(main), { recursive: true });
-  const record = { engine, why: why || null, step: step || null, ticket, at: new Date().toISOString() };
-  locks.writeWhole(fileOf(main, engine), JSON.stringify(record) + '\n');
+function markOut(main, current, engine, { why, step, ticket }) {
+  if (!engineName.test(engine) || current !== generation(main)) return;
+  const folder = path.join(folderOf(main), current);
+  fs.mkdirSync(folder, { recursive: true });
+  const record = { engine, why: why ? withoutSecrets(why) : null, step: step || null, ticket, at: new Date().toISOString() };
+  locks.writeWhole(path.join(folder, `${engine}.json`), JSON.stringify(record) + '\n');
   return record;
 }
 
 function clearOut(main) {
-  let names = [];
-  try { names = fs.readdirSync(folderOf(main)); } catch { return; }
-  for (const name of names) if (name.endsWith('.json')) locks.remove(path.join(folderOf(main), name));
+  fs.mkdirSync(folderOf(main), { recursive: true });
+  locks.writeWhole(generationFile(main), JSON.stringify({ generation: randomUUID() }) + '\n');
 }
 
-module.exports = { sharedOut, markOut, clearOut };
+module.exports = { generation, sharedOut, markOut, clearOut };

@@ -526,10 +526,12 @@ if [ "$part" = parallel ]; then
   echo "Side-by-side tickets don't see each other's changes, and merges wait their turn"
   write_suite <<'S'
 if git rev-parse -q --verify HEAD^2 > /dev/null; then
-  if [ -e "$FAKE_OUT/merge-busy" ]; then echo overlap >> "$FAKE_OUT/merge-overlap"; fi
-  touch "$FAKE_OUT/merge-busy"
-  sleep 1
-  rm -f "$FAKE_OUT/merge-busy"
+  touch "$FAKE_OUT/merge-entered-${PWD##*/}"
+  if mkdir "$FAKE_OUT/merge-first" 2>/dev/null; then
+    i=0; while [ ! -f "$FAKE_ANSWERS/merge.go" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
+  elif [ ! -f "$FAKE_ANSWERS/merge.go" ]; then
+    touch "$FAKE_OUT/merge-overlap"
+  fi
 fi
 test ! -s fails.txt
 S
@@ -539,6 +541,7 @@ i=0; while [ ! -f "$FAKE_OUT/112-started" ] && [ "$i" -lt 600 ]; do sleep 0.2; i
 if [ -e b-file.txt ]; then touch "$FAKE_OUT/111-saw-112"; fi
 echo one > a-file.txt; git add a-file.txt; git commit -qm "Work (#$ticket)"
 echo one > "$FAKE_MAIN/from-111.txt"; git -C "$FAKE_MAIN" add from-111.txt; git -C "$FAKE_MAIN" commit -qm "Work on work (#111)"
+touch "$FAKE_OUT/111-work-committed"
 answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
 S
@@ -546,6 +549,7 @@ S
 touch "$FAKE_OUT/112-started"
 i=0; while [ ! -f "$FAKE_OUT/111-started" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
 if [ -e a-file.txt ]; then touch "$FAKE_OUT/112-saw-111"; fi
+i=0; while [ ! -f "$FAKE_OUT/111-work-committed" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
 echo two > b-file.txt; git add b-file.txt; git commit -qm "Work (#$ticket)"
 answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
@@ -554,10 +558,19 @@ S
   ask queue 111 112
   both_up() { [ -f "$tmp/out/111-started" ] && [ -f "$tmp/out/112-started" ]; }
   expect "both start together" wait_until both_up
+  merges_ready() {
+    [ -d "$tmp/out/merge-first" ] &&
+      [ "$(get "$board" 's.tickets.filter(t=>[111,112].includes(t.ticket)&&t.state=="merging").length')" = 2 ]
+  }
+  expect "both reach merging while the first suite is held" wait_until merges_ready
+  expect "only one merge can enter its suite" is "$(get "$board" 's.tickets.filter(t=>[111,112].includes(t.ticket)&&t.step=="suite").length')" 1
+  touch "$tmp/answers/merge.go"
   expect "both finish and merge" wait_until idle
   expect "neither saw the other's changes" is "$([ -e "$tmp/out/111-saw-112" ] && echo saw || echo no) $([ -e "$tmp/out/112-saw-111" ] && echo saw || echo no)" 'no no'
   expect "both are merged with their work" is "$(ticket 111 't.state') $(ticket 112 't.state') $(git_main show work:a-file.txt) $(git_main show work:b-file.txt)" 'merged merged one two'
-  expect "merges did not overlap" [ ! -e "$tmp/out/merge-overlap" ]
+  both_suites_ran() { [ -f "$tmp/out/merge-entered-111" ] && [ -f "$tmp/out/merge-entered-112" ]; }
+  expect "both merge suites ran" both_suites_ran
+  expect "the second suite stayed out until release" [ ! -e "$tmp/out/merge-overlap" ]
 
   echo "A ticket waits for its blocker to be merged, then starts from the branch that has it"
   write_suite <<'S'
@@ -570,7 +583,7 @@ S
   rm -f "$tmp/answers/121-go" "$tmp/answers/121-gate"
   touch "$tmp/answers/121-gate"
   issue 121
-  issue_with 122 $'## Blocked by\n\nWaiting on the API redesign.\n\n- #121\n\nDo the thing with #999.'
+  issue_with 122 $'## Blocked by\n\nWaiting on the API redesign.\n\n- #121\n\nAcceptance criteria:\n- Do the thing with #999.'
   cat > "$tmp/answers/121-implementer.sh" <<'S'
 echo from121 > from-121.txt; git add from-121.txt; git commit -qm "Work (#$ticket)"
 echo work121 > "$FAKE_MAIN/work-121.txt"; git -C "$FAKE_MAIN" add work-121.txt; git -C "$FAKE_MAIN" commit -qm "Work on work (#121)"
@@ -602,6 +615,7 @@ S
   parallel_settings ""
   issue 131 132 133
   printf '%s\n' "$hold" | before_work 131
+  printf '%s\n' "$hold" | before_work 133
   { echo 'if [ -f work-131.txt ]; then touch "$FAKE_OUT/132-saw-131"; fi'; printf '%s\n' "$hold"; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/132-implementer.sh"
   ask queue --wait 132:131:src/app.js 131 132
   expect "the wait is accepted" has "$out" '"ok":true'
@@ -613,7 +627,9 @@ S
   expect "another wait is added to the same ticket" has "$out" '"ok":true'
   both_waits() { [ "$(ticket 132 't.waits_on.map(w=>w.ticket).join()')" = '131,133' ]; }
   expect "...both waits are kept" wait_until both_waits
-  expect "...and the board waits for both" is "$(ticket 132 't.waits_for.tickets.join()')" '131,133'
+  board_waits_for_both() { [ "$(ticket 132 't.waits_for.tickets.join()')" = '131,133' ]; }
+  expect "...and the board waits for both" wait_until board_waits_for_both
+  touch "$tmp/answers/133.go"
   merged_133() { [ "$(ticket 133 't.state')" = merged ]; }
   expect "the newly named ticket merges" wait_until merged_133
   expect "...but the first still holds it back" is "$(ticket 132 't.state+" "+t.waits_for.tickets.join()')" "waiting 131"
@@ -662,6 +678,57 @@ S
   expect "once it can be read, it starts and merges" wait_until idle
   expect "...it is merged" is "$(ticket 153 't.state')" merged
 
+  echo "A failed native dependency lookup cannot pass the gate"
+  issue_with 154 'Do the thing.' '"blocked_by":[155],"dependenciesUnavailable":true'
+  issue 155
+  ask queue 154
+  expect "native lookup failure leaves the ticket waiting" wait_until idle
+  expect "...and reports the failure" has "$(ticket 154 't.state+" "+t.waits_for.why')" 'waiting could not read what blocks it: GitHub blocking links:'
+  issue_with 154 'Do the thing.' '"blocked_by":[155]'
+  ask resume
+  expect "the retry reads the native dependency" wait_until idle
+  expect "...and reports the open blocker" has "$(ticket 154 't.waits_for.why')" '#155, which is open and not queued'
+  ask queue 155
+  expect "both tickets finish on their original branch" wait_until idle
+  expect "...and merge" is "$(ticket 154 't.state') $(ticket 155 't.state')" 'merged merged'
+
+  echo "A blocker merged into a different branch does not release the dependent"
+  issue_with 156 'Blocked by: #155'
+  git_main branch other-work "$(get "$runs/155/state.json" 's.base')"
+  git_main switch -q other-work
+  ask queue 156
+  expect "the dependent waits" wait_until idle
+  expect "...and reports the missing integration" has "$(ticket 156 't.waits_for.why')" 'its merge could not be verified on other-work'
+  git_main merge -q --ff-only work
+  ask resume
+  expect "the dependent runs after integration" wait_until idle
+  expect "...and merges" is "$(ticket 156 't.state')" merged
+  git_main switch -q work
+
+  issue_with 164 'Blocked by: #165'
+  issue_with 165 'Closed without a code change.' '"state":"closed"'
+  ask queue 164
+  expect "a GitHub closure alone does not verify a merge" wait_until idle
+  expect "...and the dependent still waits" has "$(ticket 164 't.waits_for.why')" 'its merge could not be verified on work'
+
+  echo "A held merge retry waits for capacity and accepts ordering constraints"
+  parallel_settings ',"max_parallel_tickets":1'
+  issue 157 158 159
+  printf '%s\n' "$hold" | before_work 158
+  printf 'keep me\n' > "$main/work-157.txt"
+  ask queue 157 158
+  expect "the second ticket takes the slot after the first merge is held" wait_until on 158 "running implement"
+  mv "$main/work-157.txt" "$tmp/kept-157.txt"
+  ask resume
+  retry_waits_for_slot() { [ "$(ticket 157 't.state+" "+t.waits_for.why')" = 'merging one ticket runs at a time' ]; }
+  expect "resume waits for the occupied slot" wait_until retry_waits_for_slot
+  ask queue --wait 157:159:work-157.txt 159
+  retry_waits_for_blocker() { [ "$(ticket 157 't.waits_for.tickets.join()')" = 159 ]; }
+  expect "the pending merge accepts a new ordering constraint" wait_until retry_waits_for_blocker
+  touch "$tmp/answers/158.go"
+  expect "all three finish" wait_until idle
+  expect "the named ticket merges before the retry" is "$(get "$board" 'const a=s.tickets.find(t=>t.ticket==157), b=s.tickets.find(t=>t.ticket==159); a.state=="merged" && b.state=="merged" && b.finished <= a.finished')" true
+
   echo "When an engine runs out of usage in one runner, the others switch on their next step"
   parallel_config '{"mode":"light","max_fix_rounds":0,"max_parallel_tickets":2,"fallback":{"sonnet":"haiku"},"test_command":null}'
   issue 161 162
@@ -684,9 +751,17 @@ answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
 S
   ask queue 161 162
-  out_marked() { [ -f "$runs/engines-out/sonnet.json" ]; }
+  usage_state() {
+    node -e 'const u=require(process.argv[1]); console.log(Object.keys(u.sharedOut(process.argv[2])).join(","))' "$here/../runner/engine-usage.js" "$main"
+  }
+  out_marked() { [ "$(usage_state)" = sonnet ]; }
   expect "one runner records the engine out of usage" wait_until out_marked
   expect "...while the other is still on its step" is "$(ticket 162 't.state+" "+t.step')" "running implement"
+  issue 163
+  ask queue 163
+  queued_163() { [ "$(get "$board" 's.tickets.some(t=>t.ticket==163)')" = true ]; }
+  expect "the scheduler has carried out the unrelated request" wait_until queued_163
+  expect "an unrelated queue request leaves the outage recorded" out_marked
   touch "$tmp/answers/162.go"
   expect "both finish and merge" wait_until idle
   expect "the first ticket switched to its fallback" is "$(get "$runs/161/state.json" 's.steps.filter(x=>x.step=="implement").map(x=>x.engine+":"+x.status).join()')" 'sonnet:out_of_usage,haiku:ok'
@@ -694,7 +769,15 @@ S
   expect "...and switched on its next step" is "$(get "$runs/162/state.json" 's.steps.find(x=>x.step=="review-1").engine')" haiku
   expect "...and its report says so" file_has "$runs/162/report.md" 'sonnet ran out of usage in review-1; haiku took over.'
   ask resume; wait_until idle
-  expect "a new request lets engines be tried again" [ ! -e "$runs/engines-out/sonnet.json" ]
+  expect "resume lets engines be tried again" is "$(usage_state)" ''
+  expect "a pre-resume result cannot replace the new outage, and the reason is redacted" env FACTORY_TEST_SECRET=test-outage-secret node -e '
+      const assert = require("node:assert/strict"), u = require(process.argv[1]), main = process.argv[2];
+      const old = u.generation(main);
+      u.clearOut(main);
+      u.markOut(main, u.generation(main), "sonnet", {why: process.env.FACTORY_TEST_SECRET, ticket: 162});
+      u.markOut(main, old, "sonnet", {why: "old", ticket: 161});
+      assert.equal(u.sharedOut(main).sonnet.ticket, 162);
+      assert.equal(u.sharedOut(main).sonnet.why, "***");' "$here/../runner/engine-usage.js" "$main"
 
   echo "Bad wait"
   ask queue --wait bad 191
@@ -717,7 +800,7 @@ if [ "$part" = stop ]; then
   for round in 1 2 3 4 5; do
     V=$((180 + round)); issue "$V"
     cat > "$tmp/answers/$V-implementer.sh" <<'S'
-FAKE_MODE=tree
+FAKE_MODE=busy
 echo "$out" > "$FAKE_OUT/victim-$ticket.path"
 S
   done
@@ -728,17 +811,35 @@ S
   }
   expect "two tickets run while the rest are tested" wait_until bystanders_up
   alive_pids() { # alive_pids <files with pids>
-    node -e 'let alive = 0; for (const f of process.argv.slice(1)) { let text = ""; try { text = require("fs").readFileSync(f, "utf8"); } catch {} for (const p of text.split(/\s+/)) { if (!p) continue; try { process.kill(Number(p), 0); alive++; } catch {} } } console.log(alive)' "$@"
+    node -e 'const fs = require("fs"), pids = new Set(process.argv.slice(1).flatMap(f => fs.readFileSync(f, "utf8").trim().split(/\s+/)).filter(Boolean)); for (const p of [...pids]) { try { process.kill(Number(p), 0); } catch (e) { if (e.code === "ESRCH") pids.delete(p); } } console.log(pids.size)' "$@"
   }
   stopped() { # stopped <step dir>: its worker and all it started are gone
-    local dir=$1 before_sizes after_sizes
+    local dir=$1 deadline=$2 before_sizes after_sizes
     before_sizes=$(cd "$dir" && for f in beat-*; do printf '%s=%s ' "$f" "$(wc -c < "$f")"; done)
     sleep 2
     after_sizes=$(cd "$dir" && for f in beat-*; do printf '%s=%s ' "$f" "$(wc -c < "$f")"; done)
-    [ "$before_sizes" = "$after_sizes" ] && [ "$(alive_pids "$dir/worker.pid" "$dir"/beat-*.pids)" = 0 ]
+    [ "$SECONDS" -lt "$deadline" ] && [ "$before_sizes" = "$after_sizes" ] &&
+      [ "$(alive_pids "$dir/worker.pid" "$dir"/beat-*.pids "$dir/step-tree.pids")" = 0 ]
+  }
+  snapshot_step() {
+    # Include the intermediate shell processes in the check. The busy worker also
+    # records the PIDs of descendants that start after this snapshot.
+    FACTORY_TEST_STEP_PID="$1" powershell.exe -NoProfile -NonInteractive -Command '
+      $ErrorActionPreference = "Stop"
+      $pids = [Collections.Generic.HashSet[int]]::new()
+      $null = $pids.Add([int]$env:FACTORY_TEST_STEP_PID)
+      $all = Get-CimInstance Win32_Process
+      do {
+        $before = $pids.Count
+        foreach ($p in $all) { if ($pids.Contains([int]$p.ParentProcessId)) { $null = $pids.Add([int]$p.ProcessId) } }
+      } while ($pids.Count -gt $before)
+      $pids
+    ' > "$2/step-tree.pids"
   }
   for round in 1 2 3 4 5; do
     V=$((180 + round))
+    # The victim and its descendants run for at least three minutes on their own.
+    stop_deadline=$((SECONDS + 90))
     ask queue "$V"
     expect "round $round: the victim starts" has "$out" '"ok":true'
     victim_up() { [ -f "$tmp/out/victim-$V.path" ] && d=$(cat "$tmp/out/victim-$V.path") && [ -s "$d/beat-worker" ] && [ -s "$d/beat-child" ] && [ -s "$d/beat-script" ] && [ -s "$d/beat-native" ] && [ -s "$d/beat-nested" ] && [ -s "$d/worker.pid" ]; }
@@ -748,10 +849,11 @@ S
     victim_known() { [ -n "$(victim_pid)" ]; }
     expect "round $round: its runner is known" wait_until victim_known
     step_pid=$(victim_pid)
-    taskkill //F //T //PID "$step_pid" > /dev/null 2>&1
+    expect "round $round: snapshot its process tree" snapshot_step "$step_pid" "$vdir"
+    expect "round $round: force-kill succeeds" taskkill //F //T //PID "$step_pid"
     victim_done() { [ ! -e "$runs/$V/runner.lock" ] && [ "$(get "$runs/$V/state.json" 's.status')" = blocked ]; }
     expect "round $round: the ticket ended" wait_until victim_done
-    expect "round $round: its worker and everything it started ended" stopped "$vdir"
+    expect "round $round: its worker and everything it started ended" stopped "$vdir" "$stop_deadline"
     expect "round $round: the other tickets kept running" bystanders_up
   done
   touch "$tmp/answers/171.go" "$tmp/answers/172.go"
