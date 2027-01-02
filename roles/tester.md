@@ -27,6 +27,9 @@ name, a scene, a debug switch), and go straight to checking the steps.
 3. Leave everything as you found it: stop anything you started, and don't modify tracked files. Put
    screenshots and other output under `.factory/runs/<ticket>/`.
 
+If your task has **Directions from the user**, they win over a WHAT TO TEST step that expects something
+else: check the step for what the direction asks.
+
 Don't stop at the first failure; check every step so the implementer gets the full list in one round.
 
 ## A re-test after a fix

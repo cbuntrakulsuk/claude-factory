@@ -27,6 +27,7 @@
 //   - A rate limit is waited out. An engine out of usage gives way to its `fallback`, and is recorded for
 //     the project's other runners (see engine-usage.js), which switch on their next step.
 //   - Files a step leaves uncommitted are stashed, and named in the report.
+// What the user said about the ticket (directions.md, see directions.js) goes to every step but the judgments.
 // It ends as done, as blocked, or as out_of_usage when no fallback is left, which can go on later. It only
 // reads from GitHub, and never merges or removes its worktree or branch.
 //
@@ -60,6 +61,7 @@ const locks = require('./process-lock.js');
 const judgments = require('./judgments.js');
 const engineUsage = require('./engine-usage.js');
 const { reportText } = require('./report.js');
+const { directionsText } = require('./directions.js');
 const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
   mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, commandSettings, leftovers, stashLeftovers,
@@ -1018,7 +1020,8 @@ function cutOff(at, from) {
 
 async function runStep({ at, settings, state, save, lock, log, name, role, engine, task, extra, resume }) {
   const file = (ending) => path.join(at.folder, `${name}.${ending}`);
-  fs.writeFileSync(file('task.md'), task);
+  // Read for each step, resumed ones too. A judgment only gets what its question needs.
+  fs.writeFileSync(file('task.md'), task + (role === 'judge' ? '' : directionsText(at)));
   locks.remove(file('summary.json'));
   const args = [path.join(__dirname, 'run-step.sh'), '--ticket', String(at.ticket), '--step', name, '--role', role,
     '--engine', engine, '--task', file('task.md'), '--runs-dir', at.runs].map(slashes);

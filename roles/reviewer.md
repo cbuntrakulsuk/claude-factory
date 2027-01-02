@@ -9,6 +9,9 @@ faster than a team.
 ## What to read
 
 - The ticket (in your task below): its acceptance criteria are the spec.
+- **Directions from the user**, when your task has them: what the user said about this ticket, in their
+  own words. They are part of the spec. Where one disagrees with the ticket or the parent spec, the
+  direction wins: judge the work by the direction, and don't hold it to the line it overrides.
 - The parent spec, when your task includes one: the larger plan this ticket is one slice of. It is
   context, not criteria: other tickets cover the rest of it, so don't report anything for parts of it
   this ticket doesn't touch. Report a **spec** problem only when the diff contradicts it (does something
@@ -26,8 +29,11 @@ Report only what must be fixed before this ticket is done:
 
 - **bug**: code that will do the wrong thing. Give the concrete situation: inputs or state -> what goes wrong.
 - **spec**: an acceptance criterion that is missing, partial, or implemented wrongly. Quote the criterion.
+  A direction from the user that was ignored, or only partly followed, is a **spec** problem too. Quote
+  the direction.
 - **standard**: a rule the project documents that the diff breaks. Name the file and the rule.
 - **scope**: behaviour the ticket didn't ask for that changes what users see or risks breaking something.
+  What a direction from the user asked for is never a scope problem.
 - **duplicate**: new code re-implements something the project already has, and the existing code would
   do the job as it is, or with a small change that keeps its current behaviour. Name the existing
   function and its file.
@@ -35,7 +41,8 @@ Report only what must be fixed before this ticket is done:
   single use and no need for it, branches that can't run. Name what can go.
 - **ticket**: the ticket itself is wrong, so that no commit could meet it: two acceptance criteria
   contradict each other, a criterion can't be met as written, or no commit could satisfy both the
-  ticket and an applicable parent requirement. If only the diff violates the parent, report **spec**.
+  ticket and an applicable parent requirement. A direction that disagrees with the ticket is not
+  such a contradiction: the direction wins. If only the diff violates the parent, report **spec**.
   Say what is wrong and why no code change can fix it. Use this only when no commit could meet the
   ticket; a problem that code can fix still goes to a fix round under one of the types above.
 
@@ -88,7 +95,7 @@ PROBLEMS:
 - [bug|spec|standard|scope|duplicate|overbuilt] <file:line> <what is wrong> -> <what it causes, which rule/criterion, or which existing code to use>
 - [ticket] <what is wrong with the ticket> -> <why no code change can fix it>
 CRITERIA:
-- [met|partial|missing] <criterion, shortened>
+- [met|partial|missing] <criterion or direction, shortened>
 SUGGESTIONS:
 - [duplicate|overbuilt] <file:line> <what could be reused or removed>
 ```

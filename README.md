@@ -286,6 +286,20 @@ It handles failures as `/factory:run` does, without asking anyone:
   in. If Windows doesn't allow that, closing the window may end the runner; `start`, `state.json` and the
   report then say so.
 
+### Directions
+
+What you say about a ticket before it starts ("use the blue one, leave the menu alone") goes to its
+workers in your own words, and wins over the ticket where the two disagree. In conversation the factory
+saves it for you. By hand, before you start or queue the ticket:
+
+```sh
+echo "Use the blue one" | node <plugin>/runner/directions.js add 412
+```
+
+Each direction is added to `.factory/runs/412/directions.md`. Every implement, fix, review and test step
+gets that file, and nothing is posted on the issue. Directions stay when the ticket is started again;
+edit or delete the file to change that.
+
 ## Queuing tickets in the background
 
 ```sh
@@ -354,6 +368,7 @@ passes into that branch, one merge at a time. `/factory:run` uses this scheduler
   <ticket>/<step>.result.json    final result event; its "result" is the step's answer
   <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
   <ticket>/state.json            background runner: where the ticket is
+  <ticket>/directions.md         what you said about how to do the ticket, in your own words
   <ticket>/baseline.automated.txt  background runner: the suite at the starting commit, when it was kept
   <ticket>/report.md             background runner: the result
   <ticket>/runner.lock           background runner: its process id and start time, while it runs

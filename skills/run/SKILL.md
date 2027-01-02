@@ -11,6 +11,7 @@ receipt and end the turn after acknowledging the request.
 Go by the user's own message:
 
 - **They typed `/factory:run`**: follow **Arguments** and everything after it. Skip **The ticket read**.
+  Anything they added about how to do the work is a direction: save it (**Directions**) before **Hand off**.
 - **They asked in conversation to start, work on or continue tickets**: turn their words into arguments
   (**Plain words**), then give **The ticket read** before queuing.
 - **They asked how things are going**: follow **Status** only. It starts nothing.
@@ -52,17 +53,14 @@ End with one question for all the tickets together: anything to steer, or go? Pu
 needs to ask, such as about uncommitted files, into that same question. Then end the turn. Queue nothing
 until they answer.
 
-Workers see the issue, not this conversation. So say in the question that you would update the issue with
-any change to the work. When they answer "no" or "not yet", queue nothing. Otherwise apply what they said,
+Workers see the issue, not this conversation. So say in the question that anything they want done
+differently is passed on to the workers in their own words. When they answer "no" or "not yet", queue nothing. Otherwise apply what they said,
 in this answer and in their first message, without asking again:
 
 - **Options**, such as "skip testing": turn them into arguments.
 - **Order**, such as "do 124 first": pass `--wait 123:124`. It comes before the issue-number order.
-- **A change to the work**: update the issue's body (`gh issue edit <n> --body-file <file>`). Add the change
-  in their own words under **Directions**, and correct any line it contradicts, such as an acceptance
-  criterion, because the reviewer holds the work to those. Keep the rest as it is. For a parent, update each
-  open sub-issue the change affects, because workers don't get the parent's text. If an edit fails, say so
-  and don't queue that ticket.
+- **Anything about the work itself**, such as "use the blue one" or "leave the menu alone": save it as a
+  direction (**Directions**).
 
 Then always do all of **Preflight** that is left, with the new options, and **Select and order tickets**,
 before **Hand off**.
@@ -71,16 +69,41 @@ Skip the question, and do all of that in the same turn, when they asked for `que
 said to go ("start #123, just go"). Then put what the ticket will change, and anything unclear, in the
 receipt. Still ask what preflight needs to ask.
 
+## Directions
+
+A direction is what the user says about how a ticket should be done. Every implement, fix, review and test
+step gets the ticket's directions, and they win over the ticket where the two disagree. Save each one
+before you queue its ticket, from the main checkout, with the Bash tool:
+
+```sh
+node "${CLAUDE_PLUGIN_ROOT}/runner/directions.js" add <n> <<'END_OF_DIRECTION'
+<the user's words>
+END_OF_DIRECTION
+```
+
+- Use the user's own words, exactly. Don't summarize, correct or translate them. Leave out only what isn't
+  about the work, such as "go" or "skip testing".
+- If the words only make sense in this conversation, such as "yes, the second one", keep them and add what
+  they refer to on a line of its own starting with "Context:".
+- Save it for each ticket it is about. For a parent, that is each open sub-issue it affects.
+- Don't put directions on the issue, as an edit or a comment. Edit the issue only if the user asks for that.
+- To take one back, save what they say now. A later direction wins over an earlier one.
+- If saving fails, say so and don't queue that ticket.
+
+Directions stay with the ticket, so they still apply when it is started again. Say in the receipt which
+tickets got directions.
+
 ## Tickets already on the board
 
 Look each named ticket up with the command under **Status** before the ticket read:
 
 - **Waiting, running or merging**: it is already queued. Say where it is, and don't queue it again. If it
-  has started, a change to the work won't reach its implement step, so say that instead of editing the issue.
-- **Out of usage**: queuing it goes on from where it stopped. A change to the work may come too late for
-  its implement step. Say so.
+  hasn't started, save a direction as usual. If it has, a direction may come too late for its implement
+  step, so say that instead of saving it.
+- **Out of usage**: queuing it goes on from where it stopped. A direction is saved as usual, but only the
+  steps still to come get it. Say so if its implement step is over.
 - **Blocked**, and `status` in `.factory/runs/<n>/state.json` is `done`: only its merge failed. Queuing it
-  tries the merge again and does no new work, so a change to the work won't be included. Say so.
+  tries the merge again and does no new work, so a direction won't be included. Say so instead of saving it.
 - **Blocked** otherwise: it can't be continued, only started over, and queuing is refused while its old
   worktree or branch is there. Say why it was blocked (`reason`), and that its worktree
   `.factory/worktrees/<n>` and branch `factory/<n>` have to be moved or removed first. Look at what they

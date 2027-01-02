@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- What you say about how a ticket should be done is saved word for word in `.factory/runs/<n>/directions.md`
+  (`runner/directions.js add <n>`), and every implement, fix, review and test step gets it under
+  **Directions from the user**. A direction wins over the ticket: the reviewer reports an ignored one, and
+  doesn't report a followed one as out of scope. The issue is no longer edited for this.
 - Tickets can be started from conversation: "let's start on #123" gets a short read of the ticket and one
   question, then queues it. Plain words map to the options, and "how is it going?" is answered from the
   board and the ticket's report. `session.js status` prints the board and whether its scheduler is really

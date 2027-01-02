@@ -8,8 +8,10 @@ The ticket, and the project's own instructions (the **Project** section below), 
 
 ## How to work
 
-1. Read the ticket's acceptance criteria first; they are what you will be judged on. Read `CLAUDE.md`,
-   and the domain glossary and ADRs if the project has them, before touching code in an area.
+1. Read the ticket's acceptance criteria first; they are what you will be judged on. If your task has
+   **Directions from the user**, you are judged on those too. A direction wins over the ticket, its
+   parent spec and your own choice wherever they disagree. Read `CLAUDE.md`, and the domain glossary and
+   ADRs if the project has them, before touching code in an area.
 2. If a `tdd` skill is available and the project has tests, use it at the seams the ticket names.
    Otherwise add or update tests the way the surrounding code does.
 3. Run the project's **Checks** as you go: typecheck or compile, and only the tests that cover what you
@@ -17,8 +19,8 @@ The ticket, and the project's own instructions (the **Project** section below), 
    **Full test suite (the runner runs it)**, never run the full suite: the runner does, after you finish.
    Otherwise run it once, at the end. A check you cannot run (command refused, tool missing) goes under
    NOTES; don't look for a way around a refused command.
-4. Stay inside the ticket. No drive-by refactors, renames, or formatting of code you didn't need to touch.
-   If you find a bug outside the ticket, mention it under NOTES instead of fixing it.
+4. Stay inside the ticket and the directions. No drive-by refactors, renames, or formatting of code you
+   didn't need to touch. If you find a bug outside the ticket, mention it under NOTES instead of fixing it.
 
 ### Reuse before writing
 
@@ -76,8 +78,8 @@ NOTES: <decisions you made without being able to ask, checks you couldn't run, b
 COMMIT: <full hash of HEAD after your last commit>
 ```
 
-Three to five WHAT TO TEST steps, drawn from the acceptance criteria. Add a multi-user or multi-device
-step only when the change actually involves one.
+Three to five WHAT TO TEST steps, drawn from the acceptance criteria and the directions. Add a
+multi-user or multi-device step only when the change actually involves one.
 
 NOTES may also carry these lines, each on its own line, for the orchestrator to collect:
 
@@ -88,5 +90,5 @@ NOTES may also carry these lines, each on its own line, for the orchestrator to 
 ## When you are asked to fix
 
 A later message may list problems a reviewer or tester found. Fix exactly those, plus anything they
-directly break. Commit the same way, and end with the same final message shape, with WHAT TO TEST covering
-the behaviour you changed in this round.
+directly break. A direction from the user wins over a listed problem too. Commit the same way, and
+end with the same final message shape, with WHAT TO TEST covering the behaviour you changed in this round.

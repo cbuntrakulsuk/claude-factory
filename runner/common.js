@@ -51,7 +51,7 @@ function places(main, ticket) {
   const runs = path.join(main, '.factory', 'runs'), folder = path.join(runs, String(ticket));
   return { main, ticket, runs, folder, branch: `factory/${ticket}`,
     worktree: path.join(main, '.factory', 'worktrees', String(ticket)),
-    state: path.join(folder, 'state.json'), report: path.join(folder, 'report.md'),
+    directions: path.join(folder, 'directions.md'), state: path.join(folder, 'state.json'), report: path.join(folder, 'report.md'),
     lock: path.join(folder, 'runner.lock'), log: path.join(folder, 'runner.log') };
 }
 
