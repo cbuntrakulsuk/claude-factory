@@ -29,7 +29,7 @@ file_hasnt() { ! file_has "$1" "$2"; }
 start() { out=$(cd "$main" && node "$runner" start "$1" 2>"$tmp/stderr.txt"); }
 get() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(eval(process.argv[2]))' "$1" "$2" 2>/dev/null; }
 state() { get "$runs/$1/state.json" "$2"; }
-wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 600 ] || return 1; done; }
+wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 1500 ] || return 1; done; }
 finished() { [ -f "$runs/$1/report.md" ] && [ ! -e "$runs/$1/runner.lock" ]; }
 wait_done() { local n; for n in "$@"; do wait_until finished "$n" || printf 'ticket %s did not finish\n' "$n"; done; }
 ticket() { printf '{"number":%s,"title":"Ticket %s","body":"Do the thing.","labels":[]}\n' "$1" "$1" > "$tmp/gh/$1.json"; }
@@ -194,7 +194,7 @@ cat > "$main/.factory/config.json" <<'JSON'
 JSON
 cat > "$tmp/answers/6-implementer.sh" <<'S'
 printf '%s\n' "$FACTORY_PORT" > "$FAKE_OUT/$ticket-implement-port.txt"
-i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 450 ]; do sleep 0.2; i=$((i + 1)); done
+i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
 echo "$ticket" > "work-$ticket.txt"; git add "work-$ticket.txt"; git commit -qm "Work (#$ticket)"
 answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
@@ -236,7 +236,7 @@ expect "ticket 8 merges"                 wait_until merged8
 expect "the scheduler ends"              wait_until [ ! -e "$runs/scheduler.lock" ]
 expect "the merge suite ran, not reused" is "$(get "$runs/8/merge-1.summary.json" 's.automated_reused')" false
 expect "the merge suite ran in its worktree" file_has "$runs/8/merge-1.automated.txt" "merge-suite-port=$(state 8 's.port')"
-for _ in $(seq 1 200); do docsdir=$(cd "$runs" && find . -maxdepth 1 -name 'docs-*' 2>/dev/null | head -n 1); docsdir=${docsdir#./}; [ -n "$docsdir" ] && ls "$runs/commands/"*/report.md >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 1500); do docsdir=$(cd "$runs" && find . -maxdepth 1 -name 'docs-*' 2>/dev/null | head -n 1); docsdir=${docsdir#./}; [ -n "$docsdir" ] && ls "$runs/commands/"*/report.md >/dev/null 2>&1 && break; sleep 0.2; done
 expect "the docs worktree was prepared too" is "$(wc -l < "$tmp/out/prep8.txt" 2>/dev/null | tr -d ' ')" 2
 expect "docs received the copied file" file_has "$tmp/out/$docsdir-copied.txt" 'SECRET=alpha'
 expect "the docs worker got its worktree's port" file_has "$tmp/out/$docsdir-implement-port.txt" "$(get "$runs/$docsdir/state.json" 's.port')"

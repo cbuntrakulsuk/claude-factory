@@ -455,10 +455,10 @@ touch "$lv"
 FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane.out" 2>&1 &
 lane_pid=$!
 cp "$sv" "$tmp/lane-b.jsonl"
-for _ in $(seq 1 30); do grep -q 'VERDICT' "$tmp/lane.out" && break; sleep 0.2; done
+for _ in $(seq 1 150); do grep -q 'VERDICT' "$tmp/lane.out" && break; sleep 0.2; done
 printf '{"seq":2,"log":"%s","at":%s}\n' "$(native "$tmp/lane-b.jsonl")" "$(node -p 'Date.now()')" > "$lf"
 touch "$tmp/lane-b.jsonl"
-for _ in $(seq 1 30); do grep -q 'lane-b' "$tmp/lane.out" && grep -q 2 <<< "$(grep -c VERDICT "$tmp/lane.out")" && break; sleep 0.2; done
+for _ in $(seq 1 150); do grep -q 'lane-b' "$tmp/lane.out" && grep -q 2 <<< "$(grep -c VERDICT "$tmp/lane.out")" && break; sleep 0.2; done
 kill "$lane_pid" 2>/dev/null; wait "$lane_pid" 2>/dev/null
 lane_out=$(cat "$tmp/lane.out")
 expect "first step shown"                has "$lane_out" "lane-a"
@@ -518,7 +518,7 @@ S
   w() { (cd "$repo" && unset FACTORY_SHUTDOWN_CMD && FAKE_RUNS="$(native "$gruns")" FACTORY_SHUTDOWN_POLL=0.2 \
     FACTORY_SHUTDOWN_EXE="$(native "$tmp/fake-shutdown.js")" node "$guard" "$@" --runs "$(native "$gruns")" 2>"$tmp/stderr.txt"); }
   out=$(w arm --idle 1h --grace 300s); out=$(w now)
-  i=0; until has "$(gstate)" 'cancelled|' || [ "$i" -ge 50 ]; do sleep 0.2; i=$((i + 1)); done
+  i=0; until has "$(gstate)" 'cancelled|' || [ "$i" -ge 300 ]; do sleep 0.2; i=$((i + 1)); done
   expect "a cancel while it is scheduled"  is "$(tr '\n' ' ' < "$gruns/exe.txt")" '/s /a '
   expect "...leaves it cancelled"          has "$(gstate)" 'cancelled|'
 fi

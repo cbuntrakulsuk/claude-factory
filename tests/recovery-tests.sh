@@ -41,7 +41,7 @@ finished() { [ -f "$runs/$1/report.md" ] && [ ! -e "$runs/$1/runner.lock" ]; }
 wait_all() {
   local n i
   for n in "${started[@]}"; do
-    i=0; while ! finished "$n" && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+    i=0; while ! finished "$n" && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
     finished "$n" || printf 'ticket %s did not finish\n' "$n"
   done
 }

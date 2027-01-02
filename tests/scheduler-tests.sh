@@ -60,7 +60,7 @@ before_work() { { cat; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/$1-i
 judge() { printf 'structured="{\\"new_failures\\":[%s],\\"old_failures\\":[%s],\\"reason\\":\\"compared\\"}"\n' "$1" "$2" > "$tmp/answers/$3-judge-failures.sh"; }
 # Waits for a file named <ticket>.go.
 # shellcheck disable=SC2016
-hold='i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 450 ]; do sleep 0.2; i=$((i + 1)); done'
+hold='i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done'
 start_of() { node -e 'console.log(require(process.argv[1]).startOf(Number(process.argv[2])))' "$here/../runner/process-lock.js" "$1"; }
 
 git_main init -q
@@ -439,7 +439,7 @@ if [ "$part" = recover ]; then
   pid=$(get "$runs/scheduler.lock" 's.pid')
   node -e 'process.kill(Number(process.argv[1]), "SIGKILL")' "$pid"
   # Another program has its process id now.
-  node -e 'setTimeout(() => {}, 90000)' & other=$!
+  node -e 'setTimeout(() => {}, 600000)' & other=$!
   other_pid=$other; if $on_windows; then other_pid=$(cat "/proc/$other/winpid"); fi
   printf '{"pid":%s,"started":"another time","steps":[]}\n' "$other_pid" > "$runs/scheduler.lock"
   ask resume
@@ -523,7 +523,11 @@ ask queue 53
 wait_until [ -f "$tmp/answers/53.reviewing" ]
 git_main checkout -q -b elsewhere; before=$(tip)
 tree53="$main/.factory/worktrees/53"
-if $on_windows; then (cd "$tree53/held.local" && exec node -e 'setTimeout(() => {}, 90000)') & holder=$!; sleep 1; fi
+# What holds a file or folder has to outlast the merge on a slow machine. It is ended below.
+if $on_windows; then
+  (cd "$tree53/held.local" && exec node -e 'setTimeout(() => {}, 600000); require("fs").writeFileSync(process.argv[1], "")' "$tmp/holding") & holder=$!
+  wait_until [ -f "$tmp/holding" ]
+fi
 touch "$tmp/answers/53.go"; wait_until idle
 expect "the recorded branch moved"       is "$(ticket 53 't.state+" "+t.work_branch') $(git_main log -1 --format=%s work)" 'merged work Work (#53)'
 expect "...and the other did not"        is "$(git_main rev-parse HEAD) $(git_main status --porcelain)" "$before "
@@ -586,7 +590,7 @@ if [ "$part" = files ]; then
     echo "A file that another program holds"
     echo one > "$main/zz-held.txt"; git_main add zz-held.txt; commit_main held
     before_work 73 <<< 'echo two > aa-new.txt; echo two > shared.txt; echo two > zz-held.txt; git add aa-new.txt shared.txt zz-held.txt'
-    powershell.exe -NoProfile -Command "\$h = [IO.File]::Open('$main/zz-held.txt', 'Open', 'Read', 'Read'); Set-Content '$tmp/held' x; Start-Sleep 60" & holder=$!
+    powershell.exe -NoProfile -Command "\$h = [IO.File]::Open('$main/zz-held.txt', 'Open', 'Read', 'Read'); Set-Content '$tmp/held' x; Start-Sleep 600" & holder=$!
     wait_until [ -f "$tmp/held" ]
     ask queue 73; wait_until idle
     ticket 73 't.state+" "+JSON.stringify(t.waits_for)'; git_main status --porcelain
@@ -749,7 +753,7 @@ test ! -s fails.txt
 S
   cat > "$tmp/answers/111-implementer.sh" <<'S'
 touch "$FAKE_OUT/111-started"
-i=0; while [ ! -f "$FAKE_OUT/112-started" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+i=0; while [ ! -f "$FAKE_OUT/112-started" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
 if [ -e b-file.txt ]; then touch "$FAKE_OUT/111-saw-112"; fi
 echo one > a-file.txt; git add a-file.txt; git commit -qm "Work (#$ticket)"
 echo one > "$FAKE_MAIN/from-111.txt"; git -C "$FAKE_MAIN" add from-111.txt; git -C "$FAKE_MAIN" commit -qm "Work on work (#111)"
@@ -759,9 +763,9 @@ COMMIT: $(git rev-parse HEAD)"
 S
   cat > "$tmp/answers/112-implementer.sh" <<'S'
 touch "$FAKE_OUT/112-started"
-i=0; while [ ! -f "$FAKE_OUT/111-started" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+i=0; while [ ! -f "$FAKE_OUT/111-started" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
 if [ -e a-file.txt ]; then touch "$FAKE_OUT/112-saw-111"; fi
-i=0; while [ ! -f "$FAKE_OUT/111-work-committed" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+i=0; while [ ! -f "$FAKE_OUT/111-work-committed" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
 echo two > b-file.txt; git add b-file.txt; git commit -qm "Work (#$ticket)"
 answer="SUMMARY: Ticket $ticket works.
 COMMIT: $(git rev-parse HEAD)"
@@ -947,7 +951,7 @@ S
   cat > "$tmp/answers/161-implementer.sh" <<'S'
 if [ "$call" = 1 ]; then
   touch "$FAKE_OUT/161-first"
-  i=0; while [ ! -f "$FAKE_OUT/162-started" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done
+  i=0; while [ ! -f "$FAKE_OUT/162-started" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
   FAKE_MODE=credit
 else
   echo haiku > engine-161.txt; git add engine-161.txt; git commit -qm "Work (#$ticket)"

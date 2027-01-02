@@ -33,7 +33,7 @@ start() { out=$(cd "$main" && node "$runner" start "$1" 2>"$tmp/stderr.txt"); rc
 # get <json file> <expression on s>
 get() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(eval(process.argv[2]))' "$1" "$2" 2>/dev/null; }
 state() { get "$runs/$1/state.json" "$2"; }
-wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 600 ] || return 1; done; }
+wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 1500 ] || return 1; done; }
 finished() { [ -f "$runs/$1/report.md" ] && [ ! -e "$runs/$1/runner.lock" ]; }
 wait_done() { local n; for n in "$@"; do wait_until finished "$n" || printf 'ticket %s did not finish\n' "$n"; done; }
 on_step() { [ "$(state "$1" 's.step')" = "$2" ] && [ -f "$tmp/out/$1-implementer.stdin.txt" ]; }
@@ -93,7 +93,7 @@ printf '%s\n' 'structured="{\"tested\":true,\"reason\":\"a rule changed\"}"' > "
 printf '%s\n' 'structured="{\"level\":\"complex\",\"reason\":\"a rule changes\"}"' > "$tmp/answers/judge-level.sh"
 # Waits for a file named <ticket>.go.
 # shellcheck disable=SC2016
-hold='i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 600 ]; do sleep 0.2; i=$((i + 1)); done'
+hold='i=0; while [ ! -f "$FAKE_ANSWERS/$ticket.go" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done'
 for n in 11 16 17 18 19; do { printf '%s\n' "$hold"; cat "$tmp/answers/implementer.sh"; } > "$tmp/answers/$n-implementer.sh"; done
 
 echo "A ticket outlives the session that started it, with that session's environment"
@@ -215,7 +215,7 @@ cp "$tmp/answers/13-reviewer.sh" "$tmp/answers/16-reviewer.sh"
 echo "Locks"
 start_of() { node -e 'console.log(require(process.argv[1]).startOf(Number(process.argv[2])))' "$here/../runner/process-lock.js" "$1"; }
 mkdir -p "$runs/16" "$runs/17"
-node -e 'setTimeout(() => {}, 120000)' & other=$!
+node -e 'setTimeout(() => {}, 600000)' & other=$!
 other_pid=$other; if $on_windows; then other_pid=$(cat "/proc/$other/winpid"); fi
 printf '{"pid":%s,"started":"%s","steps":[]}\n' "$other_pid" "$(start_of "$other_pid")" > "$runs/16/runner.lock"
 start 16

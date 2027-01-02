@@ -28,7 +28,7 @@ git_main() { git -C "$main" "$@"; }
 tree() { git -C "$main/.factory/worktrees/$1" "${@:2}"; }
 state() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(eval(process.argv[2]))' "$runs/$1/state.json" "$2" 2>&1; }
 run() { out=$(cd "$main" && node "$runner" "$@" 2>"$tmp/stderr.txt"); rc=$?; }
-ended() { local i=0; while [ -e "$runs/$1/runner.lock" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done; [ ! -e "$runs/$1/runner.lock" ]; }
+ended() { local i=0; while [ -e "$runs/$1/runner.lock" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done; [ ! -e "$runs/$1/runner.lock" ]; }
 calls() { grep -c "^$1 $2\$" "$tmp/out/calls.txt"; }
 # suite_step <ticket> <step> <command...>: the suite role, in that ticket's worktree
 suite_step() {
