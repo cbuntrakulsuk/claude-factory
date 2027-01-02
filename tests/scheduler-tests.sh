@@ -3,8 +3,8 @@
 # bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files|safety|finish|parallel|stop|handoff|requeue|outage|ready|guard]. Without a part, all run side by side, each in a
 # project of its own. No model calls (see fake-claude.sh) and no GitHub (see fake-gh.js). stop runs only on Windows.
 
-# The checks are called through expect and wait_until.
-# shellcheck disable=SC2329
+# The checks are called through expect and wait_until, and answer scripts are written in single quotes.
+# shellcheck disable=SC2329,SC2016
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
@@ -1127,7 +1127,7 @@ expect "...with the work branch unchanged" is "$(git_main log -1 --format=%s wor
 expect "...and none of the ticket on it"  is "$(if git_main merge-base --is-ancestor factory/82 work; then echo merged; else echo no; fi)" no
 expect "...and no merge left half done"  is "$(git -C "$main/.factory/worktrees/82" status --porcelain)" ""
 expect "...and its report says so"       file_has "$runs/82/report.md" 'Blocked: merging work into factory/82 still conflicts in b.txt after 2 tries'
-expect "...each try was a fix step"      is "$(ls "$runs/82"/fix-merge-*.task.md | wc -l | tr -d ' ')" 2
+expect "...each try was a fix step"      is "$(find "$runs/82" -name 'fix-merge-*.task.md' | wc -l | tr -d ' ')" 2
 expect "...which don't count as fix rounds" is "$(get "$runs/82/state.json" 's.merge.status+" "+s.merge_tries+" "+s.fix_rounds')" 'blocked 2 0'
 expect "...asked to finish each time"    is "$(grep -c '^82 implementer$' "$tmp/out/calls.txt")" 5
 

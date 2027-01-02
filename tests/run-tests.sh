@@ -70,7 +70,7 @@ expect "run output is git-ignored"       is "$(git -C "$repo" status --short --u
 
 echo "Which skills Claude can start without a typed command"
 typed_only() { # in the frontmatter only
-  awk '{ sub(/\r$/, "") } /^---$/ { if (++n == 2) exit } n == 1' "$here/../skills/$1/SKILL.md" | grep -qx 'disable-model-invocation: true'
+  grep -qx 'disable-model-invocation: true' <<< "$(awk '{ sub(/\r$/, "") } /^---$/ { if (++n == 2) exit } n == 1' "$here/../skills/$1/SKILL.md")"
 }
 expect "run can start from conversation" eval '! typed_only run'
 expect "setup has to be typed"           typed_only setup
@@ -458,7 +458,7 @@ cp "$sv" "$tmp/lane-b.jsonl"
 for _ in $(seq 1 30); do grep -q 'VERDICT' "$tmp/lane.out" && break; sleep 0.2; done
 printf '{"seq":2,"log":"%s","at":%s}\n' "$(native "$tmp/lane-b.jsonl")" "$(node -p 'Date.now()')" > "$lf"
 touch "$tmp/lane-b.jsonl"
-for _ in $(seq 1 30); do grep -q 'lane-b' "$tmp/lane.out" && grep -c VERDICT "$tmp/lane.out" | grep -q 2 && break; sleep 0.2; done
+for _ in $(seq 1 30); do grep -q 'lane-b' "$tmp/lane.out" && grep -q 2 <<< "$(grep -c VERDICT "$tmp/lane.out")" && break; sleep 0.2; done
 kill "$lane_pid" 2>/dev/null; wait "$lane_pid" 2>/dev/null
 lane_out=$(cat "$tmp/lane.out")
 expect "first step shown"                has "$lane_out" "lane-a"

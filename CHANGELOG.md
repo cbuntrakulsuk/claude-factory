@@ -8,6 +8,8 @@
   running. Typed `/factory:run` commands don't ask the new question, and no longer
   ask whether to resume when the scheduler is already working. Background workers can't start tickets.
   `setup` and `config` still have to be typed. `docs/conversation-checks.md` lists phrases to check by hand.
+- A step with a lot of output that ended because of usage or a rate limit is recognized as such again, so
+  the fallback engine or the retry isn't skipped.
 - Asking again for a ticket that ran out of usage keeps the new options and waits, and starts it from the
   beginning if its worktree was removed. A resumed fix that changes nothing is followed by another fix
   round, or blocks the ticket, instead of a review of no changes. Ready tickets that ended can run again.

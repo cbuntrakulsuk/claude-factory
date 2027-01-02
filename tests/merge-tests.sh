@@ -127,7 +127,7 @@ printf '{"roles":{"runner":"sonnet"},"mode":"light","test_command":null}\n' > "$
 printf '{"number":33,"title":"Ticket 33","body":"Do the thing.","labels":[]}\n' > "$tmp/gh/33.json"
 run start 33 --branch work
 ended 33
-expect "ticket 33 is done"               is "$(state 33 's.status')" done
+expect "ticket 33 is done"               is "$(state 33 's.status')" 'done'
 echo theirs > "$main/work-33.txt"; git_main add work-33.txt; git_main commit -qm "Another ticket"
 w33=$(git_main rev-parse HEAD)
 tree 33 merge -q --no-edit work > /dev/null 2>&1
@@ -141,7 +141,7 @@ run merge-fix 33 conflict "$w33"; ended 33
 expect "it answers as start does"        has "$out" '"ok":true,"ticket":33'
 expect "the conflict is fixed and reviewed" is "$(state 33 's.merge.status+" "+s.merge.kind+" "+s.merge.files.join()+" "+s.merge_tries+" "+s.fix_rounds')" 'fixed conflict work-33.txt 1 0'
 expect "...with no judgment needed"      is "$(calls 33 judge-failures)" 0
-expect "...the ticket stays done"        is "$(state 33 's.status')" done
+expect "...the ticket stays done"        is "$(state 33 's.status')" 'done'
 expect "...the fix task names the file"  file_has "$runs/33/fix-merge-1.task.md" 'work-33.txt'
 expect "...and how to finish the merge"  file_has "$runs/33/fix-merge-1.task.md" 'git commit --no-edit'
 expect "...the merge commit was recorded" is "$(state 33 's.merge.merge_commit')" "$(tree 33 rev-parse HEAD)"

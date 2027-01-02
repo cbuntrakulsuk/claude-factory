@@ -26,7 +26,7 @@ hasnt()  { ! has "$1" "$2"; }
 is()     { [ "$1" = "$2" ]; }
 file_has()   { [ -f "$1" ] && grep -qF -- "$2" "$1"; }
 file_hasnt() { ! file_has "$1" "$2"; }
-start() { out=$(cd "$main" && node "$runner" start "$1" 2>"$tmp/stderr.txt"); rc=$?; }
+start() { out=$(cd "$main" && node "$runner" start "$1" 2>"$tmp/stderr.txt"); }
 get() { node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(eval(process.argv[2]))' "$1" "$2" 2>/dev/null; }
 state() { get "$runs/$1/state.json" "$2"; }
 wait_until() { local i=0; while ! "$@"; do sleep 0.2; i=$((i + 1)); [ "$i" -lt 600 ] || return 1; done; }
@@ -79,7 +79,7 @@ JSON
 start 1
 expect "starts"                          has "$out" '"ok":true'
 wait_done 1
-expect "the ticket is done"              is "$(state 1 's.status')" done
+expect "the ticket is done"              is "$(state 1 's.status')" 'done'
 expect "setup ran once"                  is "$(wc -l < "$tmp/out/setup.txt" | tr -d ' ')" 1
 expect "setup ran before implement"      file_has "$tmp/out/seen.marker" ready
 
@@ -144,7 +144,7 @@ JSON
 start 4
 expect "starts"                          has "$out" '"ok":true'
 wait_done 4
-expect "the ticket is done"              is "$(state 4 's.status')" done
+expect "the ticket is done"              is "$(state 4 's.status')" 'done'
 expect "an ignored file was copied"      file_has "$tmp/out/4-seen.txt" 'SECRET=alpha'
 expect "a listed ignored file too"       file_has "$tmp/out/4-seen.txt" 'sound'
 expect "ignored folders are copied"      file_has "$tmp/out/4-seen.txt" 'b'
@@ -179,7 +179,7 @@ start 5
 expect "starts"                          has "$out" '"ok":true'
 wait_done 5
 port=$(state 5 's.port')
-expect "the ticket is done"              is "$(state 5 's.status')" done
+expect "the ticket is done"              is "$(state 5 's.status')" 'done'
 expect "a port is recorded"              port_ok "$port"
 expect "implement gets it"               is "$(cat "$tmp/out/5-implement-port.txt" 2>/dev/null)" "$port"
 expect "review gets it"                  is "$(cat "$tmp/out/5-review-port.txt" 2>/dev/null)" "$port"
@@ -228,7 +228,7 @@ S
 cat > "$main/.factory/config.json" <<'JSON'
 {"mode":"light","max_fix_rounds":0,"test_command":"echo merge-suite-port=$FACTORY_PORT","worktree_setup":"echo prep >> \"$FAKE_OUT/prep8.txt\"","worktree_copy":[".env.local"]}
 JSON
-out=$(cd "$main" && node "$here/../runner/scheduler.js" queue 8 2>"$tmp/stderr.txt"); rc=$?
+out=$(cd "$main" && node "$here/../runner/scheduler.js" queue 8 2>"$tmp/stderr.txt")
 expect "queued"                          has "$out" '"ok":true'
 board="$runs/status/board.json"
 merged8() { [ "$(get "$board" 's.tickets.find(t=>t.ticket==8).state' 2>/dev/null)" = merged ]; }
@@ -236,7 +236,7 @@ expect "ticket 8 merges"                 wait_until merged8
 expect "the scheduler ends"              wait_until [ ! -e "$runs/scheduler.lock" ]
 expect "the merge suite ran, not reused" is "$(get "$runs/8/merge-1.summary.json" 's.automated_reused')" false
 expect "the merge suite ran in its worktree" file_has "$runs/8/merge-1.automated.txt" "merge-suite-port=$(state 8 's.port')"
-for _ in $(seq 1 200); do docsdir=$(ls "$runs" 2>/dev/null | grep '^docs-' | head -n 1); [ -n "$docsdir" ] && ls "$runs/commands/"*/report.md >/dev/null 2>&1 && break; sleep 0.2; done
+for _ in $(seq 1 200); do docsdir=$(cd "$runs" && find . -maxdepth 1 -name 'docs-*' 2>/dev/null | head -n 1); docsdir=${docsdir#./}; [ -n "$docsdir" ] && ls "$runs/commands/"*/report.md >/dev/null 2>&1 && break; sleep 0.2; done
 expect "the docs worktree was prepared too" is "$(wc -l < "$tmp/out/prep8.txt" 2>/dev/null | tr -d ' ')" 2
 expect "docs received the copied file" file_has "$tmp/out/$docsdir-copied.txt" 'SECRET=alpha'
 expect "the docs worker got its worktree's port" file_has "$tmp/out/$docsdir-implement-port.txt" "$(get "$runs/$docsdir/state.json" 's.port')"
@@ -252,7 +252,7 @@ JSON
 start 9
 expect "starts"                          has "$out" '"ok":true'
 wait_done 9
-expect "the ticket is done"              is "$(state 9 's.status')" done
+expect "the ticket is done"              is "$(state 9 's.status')" 'done'
 expect "the command kept its backslash"  is "$(cat "$tmp/out/backslash.txt" 2>/dev/null)" 'a\b'
 
 echo "A damaged port registry cannot release a live port"

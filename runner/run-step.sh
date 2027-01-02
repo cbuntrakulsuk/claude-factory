@@ -714,7 +714,7 @@ child_done
 # time on it.
 if [ -n "$suite" ] && ! $timed_out && [ "$exit_code" = 0 ] &&
    [ "$(git rev-parse HEAD 2>/dev/null)" != "${suite_from:-$start_sha}" ] &&
-   grep '"type":"result"' "$log" 2>/dev/null | tail -n 1 | grep -q '"is_error":false'; then
+   grep -q '"is_error":false' <<< "$(grep '"type":"result"' "$log" 2>/dev/null | tail -n 1)"; then
   run_suite "$suite" $((SECONDS + suite_timeout_s))
 fi
 elapsed=$((SECONDS - started))
@@ -751,11 +751,11 @@ api_status=$(field api_error_status)
 out_of_usage=false rate_limited=false
 if [ -z "$result_line" ] || [ "$is_error" != false ]; then
   haystack="$result_line $(tail -n 40 "$err" 2>/dev/null)"
-  if [ "$api_status" = 402 ] || printf '%s' "$haystack" | grep -qiE \
-      'insufficient[ _-]?(balance|credit|funds|quota)|credit balance is too low|usage limit|out of (credits|usage)|quota (exceeded|exhausted)'; then
+  if [ "$api_status" = 402 ] || grep -qiE \
+      'insufficient[ _-]?(balance|credit|funds|quota)|credit balance is too low|usage limit|out of (credits|usage)|quota (exceeded|exhausted)' <<< "$haystack"; then
     out_of_usage=true
-  elif [ "$api_status" = 429 ] || [ "$api_status" = 529 ] || printf '%s' "$haystack" | grep -qiE \
-      'rate[ _-]?limit|too many requests|overloaded'; then
+  elif [ "$api_status" = 429 ] || [ "$api_status" = 529 ] || grep -qiE \
+      'rate[ _-]?limit|too many requests|overloaded' <<< "$haystack"; then
     rate_limited=true
   fi
 fi
