@@ -47,7 +47,9 @@ session instead. Stop there. Otherwise read each ticket, check **Tickets already
 steps 1, 4 and 5 of **Preflight**. Then reply with, for each ticket:
 
 1. What it will change, in one or two sentences. For a parent, name the sub-issues that would run.
-2. Anything unclear, missing or contradictory in it, and any open blocker. If nothing is, say so briefly.
+2. Any directions saved for it earlier, in `.factory/runs/<n>/directions.md`. Quote them and say they still
+   apply. If one disagrees with what the issue says now, ask which they want.
+3. Anything unclear, missing or contradictory in it, and any open blocker. If nothing is, say so briefly.
 
 End with one question for all the tickets together: anything to steer, or go? Put anything preflight
 needs to ask, such as about uncommitted files, into that same question. Then end the turn. Queue nothing
@@ -91,7 +93,7 @@ END_OF_DIRECTION
 - If saving fails, say so and don't queue that ticket.
 
 Directions stay with the ticket, so they still apply when it is started again. Say in the receipt which
-tickets got directions.
+tickets have directions, new or saved earlier.
 
 ## Tickets already on the board
 
@@ -193,7 +195,8 @@ blocker outside the selection and the board is skipped. Say why. Dependents of s
 also stay out until their blockers are available. Leave cycle and unreadable dependency details
 for the scheduler to surface on the board.
 
-For each selected ticket, use the issue's description, acceptance criteria, **Where things live**,
+For each selected ticket, use the issue's description, acceptance criteria, its directions
+(`.factory/runs/<n>/directions.md`, if there, and any still to save), **Where things live**,
 and a quick look at the named or clearly implicated code to identify files it will probably edit.
 Compare those files across the selection and with tickets already waiting, running or merging on
 the same work branch. Use a running ticket's worktree diff from its recorded base if available.

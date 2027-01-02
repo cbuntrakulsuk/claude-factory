@@ -85,7 +85,11 @@ async function finalize(s, c, rows, settings) {
     if (updated && label !== 'skipped') t.final_label = 'factory:' + label;
     if (label === 'blocked') {
       const left = [...(t.how_to_clear || []), ...(t.problems || []), ...(state.what_to_test || [])].join(' ') || 'Resolve the failure and rerun the ticket.';
-      await comment(n, 'Blocked: ' + (t.reason || 'unfinished').slice(0, 400) + '\nRemaining: ' + left.slice(0, 400) + '\nBranch: ' + t.branch);
+      // Directions aren't posted on the issue, and what a worker wrote about them can quote them.
+      const why = fs.existsSync(places(s.main, t.ticket).directions)
+        ? 'Blocked. The reason is in the ticket\'s report, on the computer that ran it.'
+        : 'Blocked: ' + (t.reason || 'unfinished').slice(0, 400) + '\nRemaining: ' + left.slice(0, 400);
+      await comment(n, why + '\nBranch: ' + t.branch);
     }
     if (settings.close_done && label === 'done') await close(n, 'Merged ' + t.commit + ' into ' + t.work_branch + '.');
   }

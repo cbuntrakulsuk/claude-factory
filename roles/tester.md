@@ -28,7 +28,7 @@ name, a scene, a debug switch), and go straight to checking the steps.
    screenshots and other output under `.factory/runs/<ticket>/`.
 
 If your task has **Directions from the user**, they win over a WHAT TO TEST step that expects something
-else: check the step for what the direction asks.
+else, and over an automated test that expects the old behaviour: check for what the direction asks.
 
 Don't stop at the first failure; check every step so the implementer gets the full list in one round.
 

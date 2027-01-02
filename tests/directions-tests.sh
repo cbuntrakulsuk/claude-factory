@@ -4,7 +4,7 @@
 
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
-runner="$here/../runner/ticket-runner.js" directions="$here/../runner/directions.js"
+runner="$here/../runner/ticket-runner.js" scheduler="$here/../runner/scheduler.js" directions="$here/../runner/directions.js"
 tmp="$here/.tmp-directions"
 rm -rf "$tmp"
 mkdir -p "$tmp/main folder/.factory" "$tmp/out" "$tmp/user" "$tmp/gh" "$tmp/answers"
@@ -103,6 +103,24 @@ expect "the test"                        given tester 1
 expect "the re-test"                     given tester 2
 expect "a ticket without any has no such section" is "$(grep -l '^## Directions from the user' "$tmp"/out/45-*.stdin.txt)" ""
 expect "nothing of it goes to GitHub"    is "$(grep -cvE '^(issue view |api repos/.*/parent )' "$tmp/gh/calls.txt")" 0
+
+echo "A ticket that blocks on a direction"
+printf '{"mode":"auto","max_fix_rounds":0,"test_command":null,"roles":{"implementer":{"simple":"haiku","complex":"opus"}}}\n' > "$main/.factory/config.json"
+printf '{"number":46,"title":"Ticket 46","body":"Do the thing.","labels":[]}\n' > "$tmp/gh/46.json"
+cat > "$tmp/answers/46-reviewer.sh" <<'S'
+answer="VERDICT: FAIL
+PROBLEMS:
+- [spec] a.js:1 ignored the direction: match the secret Acme page"
+S
+add 46 <<< "match the secret Acme page"
+(cd "$main" && FAKE_BOARD=1 node "$scheduler" queue 46 > /dev/null 2>"$tmp/stderr.txt")
+i=0; while [ -e "$runs/scheduler.lock" ] && [ "$i" -lt 1500 ]; do sleep 0.2; i=$((i + 1)); done
+out=$(cat "$tmp/gh/46.json")
+expect "its level is judged with the direction" file_has "$tmp/out/46-judge-level.stdin.txt" 'secret Acme page'
+expect "...and whether to test it"       file_has "$tmp/out/46-judge-testing.stdin.txt" 'secret Acme page'
+expect "the report says what was ignored" file_has "$runs/46/report.md" 'secret Acme page'
+expect "the issue says it is blocked"    has "$out" 'Blocked'
+expect "...without the direction"        is "$(grep -l 'Acme' "$tmp/gh/46.json" "$tmp/gh/calls.txt")" ""
 
 printf '\n%s directions tests passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

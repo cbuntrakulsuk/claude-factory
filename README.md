@@ -297,7 +297,9 @@ echo "Use the blue one" | node <plugin>/runner/directions.js add 412
 ```
 
 Each direction is added to `.factory/runs/412/directions.md`. Every implement, fix, review and test step
-gets that file, and nothing is posted on the issue. Directions stay when the ticket is started again;
+gets that file, and so do the questions about its level and whether to test it. Nothing of it is posted on
+the issue: if the ticket is blocked, the comment there points to the report instead of giving the reason.
+Directions stay when the ticket is started again;
 edit or delete the file to change that.
 
 ## Queuing tickets in the background

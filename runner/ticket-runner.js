@@ -27,7 +27,8 @@
 //   - A rate limit is waited out. An engine out of usage gives way to its `fallback`, and is recorded for
 //     the project's other runners (see engine-usage.js), which switch on their next step.
 //   - Files a step leaves uncommitted are stashed, and named in the report.
-// What the user said about the ticket (directions.md, see directions.js) goes to every step but the judgments.
+// What the user said about the ticket (directions.md, see directions.js) goes to every step, and to
+// the judgments of the ticket's level and whether to test it.
 // It ends as done, as blocked, or as out_of_usage when no fallback is left, which can go on later. It only
 // reads from GitHub, and never merges or removes its worktree or branch.
 //
@@ -675,9 +676,10 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
     return log(`suite: ${state.suite} (${state.suite_reason})`);
   };
 
+  const withDirections = () => ({ ...ticket, body: ticket.body + directionsText(at) });
   if (!state.level_reason) {
     save({ step: 'level' });
-    save(await judgments.level(judge, settings, ticket));
+    save(await judgments.level(judge, settings, withDirections()));
     log(`level: ${state.level || 'none'} (${state.level_reason})`);
   }
 
@@ -720,7 +722,7 @@ async function takeThrough(at, settings, state, save, lock, log, { resume, rerun
 
   if (state.tested == null) {
     save({ step: 'testing' });
-    save(await judgments.testing(judge, settings, ticket, { whatToTest: state.test_material || state.what_to_test,
+    save(await judgments.testing(judge, settings, withDirections(), { whatToTest: state.test_material || state.what_to_test,
       changed: gitOrFail(at.worktree, 'diff', '--name-only', `${state.base}..HEAD`) }));
   }
   const { tested } = state;
@@ -1020,7 +1022,7 @@ function cutOff(at, from) {
 
 async function runStep({ at, settings, state, save, lock, log, name, role, engine, task, extra, resume }) {
   const file = (ending) => path.join(at.folder, `${name}.${ending}`);
-  // Read for each step, resumed ones too. A judgment only gets what its question needs.
+  // Read for each step, resumed ones too. A judgment gets them with the ticket, when its question needs that.
   fs.writeFileSync(file('task.md'), task + (role === 'judge' ? '' : directionsText(at)));
   locks.remove(file('summary.json'));
   const args = [path.join(__dirname, 'run-step.sh'), '--ticket', String(at.ticket), '--step', name, '--role', role,

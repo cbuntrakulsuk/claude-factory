@@ -10,8 +10,9 @@ faster than a team.
 
 - The ticket (in your task below): its acceptance criteria are the spec.
 - **Directions from the user**, when your task has them: what the user said about this ticket, in their
-  own words. They are part of the spec. Where one disagrees with the ticket or the parent spec, the
-  direction wins: judge the work by the direction, and don't hold it to the line it overrides.
+  own words. They are part of the spec. Where one disagrees with the ticket, the parent spec or a
+  documented standard, the direction wins: judge the work by the direction, and don't hold it to the
+  line it overrides. This goes for a fix review too.
 - The parent spec, when your task includes one: the larger plan this ticket is one slice of. It is
   context, not criteria: other tickets cover the rest of it, so don't report anything for parts of it
   this ticket doesn't touch. Report a **spec** problem only when the diff contradicts it (does something
@@ -32,6 +33,7 @@ Report only what must be fixed before this ticket is done:
   A direction from the user that was ignored, or only partly followed, is a **spec** problem too. Quote
   the direction.
 - **standard**: a rule the project documents that the diff breaks. Name the file and the rule.
+  Breaking it because a direction from the user says to is not a problem.
 - **scope**: behaviour the ticket didn't ask for that changes what users see or risks breaking something.
   What a direction from the user asked for is never a scope problem.
 - **duplicate**: new code re-implements something the project already has, and the existing code would

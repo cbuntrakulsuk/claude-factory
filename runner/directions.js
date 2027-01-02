@@ -7,8 +7,10 @@
 // It adds them, word for word, to .factory/runs/<ticket>/directions.md and prints one JSON line:
 //   {"ok":true,"ticket":12,"directions":"<path>"}
 //   {"ok":false,"refused":"setup","problem":"...","how_to_clear":[]}
-// The ticket runner gives that file to every implement, fix, review and test step (see ticket-runner.js).
-// Nothing is posted on GitHub. Exit codes: 0 saved, 1 not saved, 2 bad usage or no words.
+// The ticket runner gives that file to every implement, fix, review and test step, and to the judgments of
+// the ticket's level and whether to test it (see ticket-runner.js). Nothing is posted on GitHub: when such a
+// ticket is blocked, the comment on its issue leaves out the reason, which could quote a direction.
+// Exit codes: 0 saved, 1 not saved, 2 bad usage or no words.
 
 'use strict';
 const fs = require('fs');
@@ -36,8 +38,8 @@ function directionsText(at) {
     throw new Error(`could not read the user's directions: ${e.message}`);
   }
   return '\n\n## Directions from the user\n\n' +
-    'These are the user\'s own words about this ticket, oldest first. Where one disagrees with the ticket, the\n' +
-    `direction wins. Where two disagree, the later one wins.\n\n${saved}`;
+    'These are the user\'s own words about this ticket, oldest first. Where one disagrees with the ticket, or\n' +
+    `with a rule of the project, the direction wins. Where two disagree, the later one wins.\n\n${saved}`;
 }
 
 if (require.main === module) {

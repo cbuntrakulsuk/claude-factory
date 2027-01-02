@@ -28,6 +28,7 @@ Then check:
 - [ ] Answering with a change to the work saves it in `.factory/runs/<n>/directions.md` in your exact words,
   leaves the issue as it was, and queues the ticket with no second question.
 - [ ] Answering with one change for #123 and another for #124 saves each with its own ticket only.
+- [ ] Starting a ticket again that has directions from before shows them before you answer.
 - [ ] A change that contradicts a criterion is followed, and the review passes without a **scope** problem.
 - [ ] Answering "go, but do 124 first" for #123 and #124 makes #123 wait for #124.
 - [ ] Answering with an engine that isn't usable stops before anything is queued.

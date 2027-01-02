@@ -10,7 +10,7 @@ The ticket, and the project's own instructions (the **Project** section below), 
 
 1. Read the ticket's acceptance criteria first; they are what you will be judged on. If your task has
    **Directions from the user**, you are judged on those too. A direction wins over the ticket, its
-   parent spec and your own choice wherever they disagree. Read `CLAUDE.md`, and the domain glossary and
+   parent spec, the project's documented rules and your own choice wherever they disagree. Read `CLAUDE.md`, and the domain glossary and
    ADRs if the project has them, before touching code in an area.
 2. If a `tdd` skill is available and the project has tests, use it at the seams the ticket names.
    Otherwise add or update tests the way the surrounding code does.
@@ -90,5 +90,7 @@ NOTES may also carry these lines, each on its own line, for the orchestrator to 
 ## When you are asked to fix
 
 A later message may list problems a reviewer or tester found. Fix exactly those, plus anything they
-directly break. A direction from the user wins over a listed problem too. Commit the same way, and
+directly break. If a listed problem disagrees with a direction
+from the user, fix it in a way that keeps the direction, such as correcting a test that expects the old
+behaviour, and say so under NOTES. Commit the same way, and
 end with the same final message shape, with WHAT TO TEST covering the behaviour you changed in this round.
