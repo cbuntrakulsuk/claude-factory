@@ -35,7 +35,7 @@ printf '{"mode":"full","test_command":null}\n' > "$main/.factory/config.json"
 git_main add -A; git_main commit -qm one
 
 echo "Saving a direction"
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016,SC1112
 words='Use the café’s “blue”, not $HOME or `red`.
 
   - 100% of it \n as is'

@@ -139,7 +139,7 @@ S
   expect "the problem isn't fixed twice"   is "$(grep -c 'it is shut' "$tmp/out/64-implementer-3.stdin.txt")" 0
 
   echo "A direction that settles what is wrong with the ticket"
-  expect "is applied instead of blocking"  is "$(state 66 's.status')" done
+  expect "is applied instead of blocking"  is "$(state 66 's.status')" 'done'
 
   echo "A direction that the work follows already"
   expect "needs no commit"                 is "$(steps 67) $(state 67 's.status')" "implement review-1 test-1 fix-directions-1 review-2 test-2 done"
@@ -368,11 +368,11 @@ if [ "$part" = next ]; then
     give 94
   }
   mkdir -p "$runs/94" "$runs/status"
-  at running done
+  at running 'done'
   expect "checks just passed: before the merge" has "$out" 'before it is merged'
-  at out_of_usage done
+  at out_of_usage 'done'
   expect "out of usage in its merge: the same" has "$out" '"next_step":"fix","after":"it goes on"'
-  at blocked done
+  at blocked 'done'
   expect "only its merge failed: when it is queued again" has "$out" '"next_step":"fix","after":"it is queued again"'
   at blocked blocked
   expect "blocked: when it is started over" has "$out" '"next_step":"implement","after":"it is started over"'
