@@ -1,4 +1,14 @@
 # Test scratch output
 tests/.tmp/
+tests/.tmp-worktree/
+tests/.tmp-ticket/
+tests/.tmp-judgment/
+tests/.tmp-recovery/
+tests/.tmp-merge/
+tests/.tmp-scheduler/
+tests/.tmp-worktree-prep/
+tests/.tmp-directions/
+tests/.tmp-steer/
+tests/.tmp-play-fix/
 # Factory run output, if you dogfood the factory on this repo
 .factory/runs/

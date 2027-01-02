@@ -21,17 +21,20 @@
 // shutdown.now and shutdown.cancel (signals to the guard).
 //
 // Every command prints one JSON line. Environment: FACTORY_SHUTDOWN_CMD replaces the shutdown
-// command (run by the shell; the tests use it), FACTORY_SHUTDOWN_POLL is the check interval in
-// seconds (default 5).
+// command (run by the shell; the tests use it), FACTORY_SHUTDOWN_EXE replaces only shutdown.exe on
+// Windows (a .js file is run with node; the tests use it), FACTORY_SHUTDOWN_POLL is the check interval
+// in seconds (default 5).
 
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { spawn, spawnSync, execFileSync } = require('child_process');
+const { spawnSync, execFileSync } = require('child_process');
+const { startDetached } = require('./common.js');
+const { writeWhole } = require('./process-lock.js');
 
 const SELF = path.resolve(__filename);
 const POLL_S = Number(process.env.FACTORY_SHUTDOWN_POLL) || 5;
-const OWN_FILES = new Set(['shutdown.json', 'shutdown.log', 'shutdown.now', 'shutdown.cancel', '.gitignore']);
+const OWN_FILES = new Set(['shutdown.json', 'shutdown.log', 'shutdown.now', 'shutdown.cancel', '.gitignore', 'notices']);
 
 function die(msg) { process.stderr.write(`shutdown-guard: ${msg}\n`); process.exit(2); }
 function print(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
@@ -52,6 +55,7 @@ function parseArgs(argv) {
     else if (a === '--grace') opts.grace = parseDuration(need(), a);
     else if (a === '--reason') opts.reason = need();
     else if (a === '--runs') opts.runs = need();
+    else if (a === '--armed-pid') opts.armedPid = Number(need());
     else die(`unknown option: ${a}`);
   }
   return opts;
@@ -68,7 +72,7 @@ function runsDir(given) {
 const now = () => Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
-function writeJson(file, obj) { fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n'); }
+function writeJson(file, obj) { writeWhole(file, JSON.stringify(obj, null, 2) + '\n'); }
 function alive(pid) { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
 function rm(file) { try { fs.unlinkSync(file); } catch { /* not there */ } }
 
@@ -89,6 +93,11 @@ function newestChange(dir) {
   return newest;
 }
 
+function shutdownExe(...args) {
+  const exe = process.env.FACTORY_SHUTDOWN_EXE || 'shutdown.exe', options = { stdio: 'ignore', windowsHide: true };
+  return (exe.endsWith('.js') ? spawnSync(process.execPath, [exe, ...args], options) : spawnSync(exe, args, options)).status === 0;
+}
+
 function osShutdown(graceS, reason) {
   // Returns { scheduled: true } when the system itself counts down the grace period (Windows).
   if (process.env.FACTORY_SHUTDOWN_CMD) {
@@ -98,8 +107,7 @@ function osShutdown(graceS, reason) {
   }
   if (process.platform === 'win32') {
     const msg = `Factory: ${reason}. Shutting down. To stop it, run: shutdown /a`.slice(0, 500);
-    const r = spawnSync('shutdown.exe', ['/s', '/t', String(graceS), '/c', msg], { stdio: 'ignore', windowsHide: true });
-    return { ok: r.status === 0, how: 'shutdown /s', scheduled: true };
+    return { ok: shutdownExe('/s', '/t', String(graceS), '/c', msg), how: 'shutdown /s', scheduled: true };
   }
   if (process.platform === 'darwin') {
     const r = spawnSync('osascript', ['-e', 'tell application "System Events" to shut down'], { stdio: 'ignore' });
@@ -139,14 +147,24 @@ function watch(dir, opts) {
     setState({ status: 'shutting_down', reason, at: iso(now() + opts.grace * 1000) });
     rm(nowFile);
     if (process.platform === 'win32' && !process.env.FACTORY_SHUTDOWN_CMD) {
+      // cancel writes its file and then reads the state set above. So either it sees that state and runs
+      // shutdown /a itself, or one of these two looks sees its file.
+      if (cancelled()) { log('cancelled'); setState({ status: 'cancelled' }); process.exit(0); }
       const r = osShutdown(opts.grace, reason);
+      if (cancelled()) {
+        const aborted = r.ok && shutdownExe('/a');
+        log(`cancelled while it was being scheduled${aborted ? '; aborted with shutdown /a' : ''}`);
+        setState({ status: 'cancelled' });
+        process.exit(0);
+      }
       log(r.ok ? `scheduled with ${r.how}` : `could not shut down (${r.how} failed)`);
       setState({ status: r.ok ? 'scheduled' : 'failed', reason });
       process.exit(0);
     }
     const end = now() + opts.grace * 1000;
     const wait = () => {
-      if (cancelled() || superseded()) { log('cancelled during the grace period'); setState({ status: 'cancelled' }); process.exit(0); }
+      if (superseded()) process.exit(0);
+      if (cancelled()) { log('cancelled during the grace period'); setState({ status: 'cancelled' }); process.exit(0); }
       if (now() < end) return setTimeout(wait, 1000);
       const r = osShutdown(0, reason);
       log(r.ok ? `shutdown started with ${r.how}` : `could not shut down (${r.how} failed)`);
@@ -157,12 +175,14 @@ function watch(dir, opts) {
   };
 
   const tick = () => {
-    if (cancelled()) { log('cancelled'); setState({ status: 'cancelled' }); process.exit(0); }
     if (superseded()) { log('replaced by another guard'); process.exit(0); }
+    if (cancelled()) { log('cancelled'); setState({ status: 'cancelled' }); process.exit(0); }
     if (fs.existsSync(nowFile)) {
       let reason = 'the run ended';
       try { reason = fs.readFileSync(nowFile, 'utf8').trim() || reason; } catch { /* keep default */ }
-      return trigger(reason);
+      const targeted = /^(\d+)\n([\s\S]*)$/.exec(reason);
+      if (!targeted || Number(targeted[1]) === process.pid) return trigger(targeted ? targeted[2] : reason);
+      rm(nowFile);
     }
     if (now() - lastIdleCheck >= Math.min(30, opts.idle / 4) * 1000) {
       lastIdleCheck = now();
@@ -193,38 +213,41 @@ if (cmd === '_watch') {
   if (!fs.existsSync(path.join(dir, '.gitignore'))) fs.writeFileSync(path.join(dir, '.gitignore'), '*\n');
   rm(path.join(dir, 'shutdown.now'));
   rm(path.join(dir, 'shutdown.cancel'));
-  const old = readJson(stateFile);
-  const child = spawn(process.execPath, [SELF, '_watch', '--runs', dir, '--idle', `${opts.idle}s`, '--grace', `${opts.grace}s`],
-    { detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
+  const note = path.join(dir, 'shutdown.job');
+  let pid;
+  try { pid = startDetached([SELF, '_watch', '--runs', dir, '--idle', `${opts.idle}s`, '--grace', `${opts.grace}s`], note); }
+  catch (e) { print({ ok: false, problem: e.message }); process.exit(1); }
+  finally { rm(note); }
   // The new guard writes shutdown.json with its pid, which tells an older guard to stop.
   const deadline = now() + 10000;
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  while (now() < deadline && (readJson(stateFile) || {}).pid !== child.pid) Atomics.wait(pause, 0, 0, 100);
+  while (now() < deadline && (readJson(stateFile) || {}).pid !== pid) Atomics.wait(pause, 0, 0, 100);
   const s = readJson(stateFile) || {};
-  if (s.pid !== child.pid) { print({ ok: false, problem: 'the guard did not start' }); process.exit(1); }
-  if (old && old.pid && old.pid !== child.pid && alive(old.pid)) { try { process.kill(old.pid); } catch { /* gone */ } }
-  print({ ok: true, status: 'armed', pid: child.pid, idle_s: opts.idle, grace_s: opts.grace, state_file: stateFile });
+  if (s.pid !== pid) { print({ ok: false, problem: 'the guard did not start' }); process.exit(1); }
+  print({ ok: true, status: 'armed', pid, idle_s: opts.idle, grace_s: opts.grace, state_file: stateFile });
 } else if (cmd === 'now') {
   const s = readJson(stateFile);
   const reason = opts.reason || 'the run ended';
+  if (opts.armedPid && (s?.pid !== opts.armedPid || !alive(s.pid) || s.status !== 'armed')) {
+    print({ ok: false, problem: 'the requested guard is no longer armed' });
+    process.exit(1);
+  }
   if (!s || !alive(s.pid) || s.status !== 'armed') {
     // No guard running: start one, so the grace period still runs in a process of its own.
     const r = spawnSync(process.execPath, [SELF, 'arm', '--runs', dir, '--idle', `${opts.idle}s`, '--grace', `${opts.grace}s`], { encoding: 'utf8' });
     if (r.status !== 0) { process.stdout.write(r.stdout || ''); process.exit(1); }
   }
-  fs.writeFileSync(path.join(dir, 'shutdown.now'), reason + '\n');
+  fs.writeFileSync(path.join(dir, 'shutdown.now'), (opts.armedPid ? opts.armedPid + '\n' : '') + reason + '\n');
   const g = (readJson(stateFile) || {}).grace_s;
   print({ ok: true, status: 'shutting_down', reason, grace_s: g, cancel: `node "${SELF}" cancel` });
 } else if (cmd === 'cancel') {
-  const s = readJson(stateFile);
   let aborted = false;
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'shutdown.cancel'), 'cancel\n');
+  const s = readJson(stateFile); // after the file is there: see trigger
   rm(path.join(dir, 'shutdown.now'));
-  if (s && alive(s.pid)) { try { process.kill(s.pid); } catch { /* gone */ } }
   if (s && ['shutting_down', 'scheduled'].includes(s.status) && process.platform === 'win32' && !process.env.FACTORY_SHUTDOWN_CMD) {
-    aborted = spawnSync('shutdown.exe', ['/a'], { stdio: 'ignore', windowsHide: true }).status === 0;
+    aborted = shutdownExe('/a');
   }
   if (s) writeJson(stateFile, { ...s, status: 'cancelled' });
   try { fs.appendFileSync(path.join(dir, 'shutdown.log'), `${iso(now())} cancelled by the user\n`); } catch { /* best effort */ }

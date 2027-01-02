@@ -7,7 +7,8 @@ disable-model-invocation: true
 Set this repository up for `/factory:run`. Work through the steps in order and keep the user informed in
 short lines. Plugin files are under `${CLAUDE_PLUGIN_ROOT}`.
 
-**Nothing is written and nothing is created until step 5.** Steps 1 to 4 only read and run checks. Don't
+**Nothing is written and nothing is created until step 5.** Steps 1 to 4 only read and run checks,
+apart from the temporary probe file in step 4's worktree check, which is deleted right after. Don't
 write any file in `.factory/` and don't create any label before the user has answered the question in
 step 5, even if the drafts look obviously right. That question is the only one setup asks.
 
@@ -21,9 +22,10 @@ Run these and collect the results into one table (tool, status, how to fix):
 | GitHub remote | `gh repo view --json nameWithOwner` | tickets and labels |
 | GitHub CLI signed in | `gh auth status` | tickets and labels |
 | Claude Code CLI | `claude --version` | every step |
+| Node.js | `node --version` | running tickets in the background |
 | bash | (you are running it) | the runner; on Windows this is Git Bash, which Claude Code already needs |
 
-A failed **git**, **GitHub** or **claude** check stops setup: show the table and how to fix each failure.
+A failed **git**, **GitHub**, **claude** or **Node.js** check stops setup: show the table and how to fix each failure.
 
 Optional skills: look at the skills listed as available in this session, and only there. If one named
 `tdd` is listed, say the implementer will use it for test-first work; if not, say in one line that the
@@ -47,6 +49,15 @@ Otherwise, find out how the project builds and tests, from the files in the repo
 - how a person would try the product: a CLI entry point, a dev server, an app
 - the layout of the source tree (two or three levels of `src/` or its equivalent), and shared folders
   such as `lib`, `utils`, `helpers`, `components`, `common`, `shared`, plus any layout `CLAUDE.md` describes
+- what a fresh worktree needs before it can build or test: the dependency install command for its
+  package manager (`package-lock.json` → `npm ci`, `yarn.lock` → `yarn install --frozen-lockfile`,
+  `pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, and so on), and any git-ignored files a fresh
+  worktree needs. List ignored files with `git status --porcelain --ignored` or
+  `git ls-files --others --ignored --exclude-standard`; common ones are local `.env` files, local
+  config overrides, local secrets and test fixtures such as music or recordings. Propose their paths
+  under `worktree_copy`, never their contents.
+- whether the project can run twice at once: a heavy project such as a Unity one gets
+  `max_parallel_tickets` 1, most others keep the default 2.
 
 Take facts from the repository. Anything you know only from memory notes or earlier conversations (test
 names, known failures, scene paths, commands) is a guess until step 4 confirms it.
@@ -73,6 +84,13 @@ and keep the drafts in this conversation.
   test step, instead of the workers. Leave it `null` if the suite needs setup a plain command can't do.
   In **Checks**, say how to run only some tests (a file, a name filter): implementers then run just
   the tests for what they changed.
+  Set `worktree_setup` to the command that prepares a new worktree (such as `npm ci`), or `null` if it
+  needs nothing. Set `worktree_copy` to the list of git-ignored files or folders each new worktree needs,
+  as paths relative to the repository root (for example `[".env.local", "assets/music/*.ogg"]`); use
+  the existing files you found, and `[]` if none. Set `max_parallel_tickets` to 2, or 1 for a heavy
+  project that can't run twice at once.
+  `.factory/worktrees/` is already ignored by git through the `.factory/.gitignore` written in step 6,
+  and older setups already ignore it too, so no project `.gitignore` change is needed.
   Leave `roles` on the defaults unless the user said otherwise.
 
 Also work out which labels are missing (step 5 lists them): `gh label list --limit 200 --json name --jq '.[].name'`.
@@ -88,6 +106,16 @@ Run what the drafts tell the workers to run, so the user confirms facts rather t
 - The full automated test suite, once, if it takes no more than about 5 minutes: run it, and set the
   known-failures list in **Testing** from the tests that actually fail now, replacing any remembered list.
   If it takes longer or needs something that isn't available, don't run it; mark the list unverified.
+- **Worktrees check.** Make sure the project's test, lint and typecheck commands don't pick up files
+  in `.factory/worktrees/`. Read each command's include and exclude settings (for example test runner
+  globs, pytest `testpaths` and `norecursedirs`, ESLint and Prettier ignore files, `tsconfig.json`
+  `include` and `exclude`, Makefile or shell globs). Where the command can list its files quickly
+  (`pytest --collect-only`, `tsc --noEmit --listFilesOnly`, a test runner's `--listTests`), confirm it
+  by creating a temporary probe file under `.factory/worktrees/setup-probe/` that the command would
+  list or fail on if it scanned that folder, running the listing, and deleting the probe folder right
+  after. If a command would pick up files there, propose the smallest ignore change (for example add
+  `.factory/` to the tool's ignore config or to `tsconfig.json` `exclude`) and show it in step 5.
+  Record the result as `ok`, `failed (<one line why>)`, or `not run (<why>)`.
 
 Keep a short result per command: `ok`, `failed (<one line why>)`, or `not run (<why>)`. Fix the drafts
 from what you learned: a wrong path, a command that doesn't exist, a test that no longer fails.
@@ -96,8 +124,10 @@ from what you learned: a wrong path, a command that doesn't exist, a test that n
 
 Show, in one message:
 
-1. the full `project.md` draft and the full `config.json` draft;
-2. the verification results from step 4, with anything `failed` or `not run` called out;
+1. the full `project.md` draft and the full `config.json` draft (including `worktree_setup`,
+   `worktree_copy` and `max_parallel_tickets`);
+2. the verification results from step 4, with anything `failed` or `not run` called out, and any ignore
+   change proposed by the worktrees check;
 3. the labels that would be created on `<owner/repo>`, if any.
 
 Then ask once: "Write these files and create these n labels, or what should change?" (leave out the
@@ -110,7 +140,8 @@ Write:
 
 - `.factory/project.md`
 - `.factory/config.json`
-- `.factory/.gitignore` from `${CLAUDE_PLUGIN_ROOT}/templates/gitignore` (it ignores `runs/`)
+- `.factory/.gitignore` from `${CLAUDE_PLUGIN_ROOT}/templates/gitignore` (it ignores `runs/` and `worktrees/`)
+- any ignore change the user approved from step 4's worktrees check
 
 Create any missing labels the user agreed to, with
 `gh label create "<name>" --color <color> --description "<description>"`:

@@ -15,6 +15,27 @@ export FACTORY_CLAUDE_BIN="$here/fake-claude.sh" FACTORY_USER_DIR="$tmp/user" FA
 chmod +x "$FACTORY_CLAUDE_BIN" 2>/dev/null
 printf 'Do the thing for #12.\n' > "$tmp/task.md"
 
+# These have their own scratch folders, so they run beside the tests here. Their output is at the end.
+# The scheduler's, the steer and the play-fix tests start many at once, so they wait for the worktree tests, which check how fast things end.
+{ bash "$here/worktree-tests.sh" > "$tmp/worktree-tests.txt" 2>&1; echo "$?" > "$tmp/worktree-rc.txt"
+  { bash "$here/play-fix-tests.sh" > "$tmp/play-fix-tests.txt" 2>&1; echo "$?" > "$tmp/play-fix-rc.txt"; } &
+  bash "$here/steer-tests.sh" > "$tmp/steer-tests.txt" 2>&1; echo "$?" > "$tmp/steer-rc.txt"
+  wait
+  bash "$here/scheduler-tests.sh" > "$tmp/scheduler-tests.txt" 2>&1; } &
+scheduler_pid=$!
+bash "$here/ticket-runner-tests.sh" > "$tmp/ticket-runner-tests.txt" 2>&1 &
+ticket_pid=$!
+bash "$here/judgment-tests.sh" > "$tmp/judgment-tests.txt" 2>&1 &
+judgment_pid=$!
+bash "$here/recovery-tests.sh" > "$tmp/recovery-tests.txt" 2>&1 &
+recovery_pid=$!
+bash "$here/merge-tests.sh" > "$tmp/merge-tests.txt" 2>&1 &
+merge_pid=$!
+bash "$here/worktree-prep-tests.sh" > "$tmp/worktree-prep-tests.txt" 2>&1 &
+prep_pid=$!
+bash "$here/directions-tests.sh" > "$tmp/directions-tests.txt" 2>&1 &
+directions_pid=$!
+
 pass=0 fail=0
 expect() { # expect <description> <command...>
   local name=$1; shift
@@ -46,10 +67,19 @@ expect "default turn limit 200"          file_has "$tmp/out/args.txt" '200'
 expect "denies git push"                 file_has "$tmp/out/args.txt" 'Bash(git push:*)'
 expect "denies git add -A"               file_has "$tmp/out/args.txt" 'Bash(git add -A:*)'
 expect "denies bare git add ."           file_has "$tmp/out/args.txt" 'Bash(git add .),'
+expect "a worker can't queue tickets"     file_has "$tmp/out/args.txt" 'Skill(factory:run),Skill(factory:run *)'
 expect "sends the role prompt"           file_has "$tmp/out/stdin.txt" '# Factory implementer'
 expect "sends the task"                  file_has "$tmp/out/stdin.txt" 'Do the thing for #12.'
 expect "notes a missing project file"    file_has "$tmp/out/stdin.txt" 'no .factory/project.md'
 expect "run output is git-ignored"       is "$(git -C "$repo" status --short --untracked-files=all)" ""
+
+echo "Which skills Claude can start without a typed command"
+typed_only() { # in the frontmatter only
+  grep -qx 'disable-model-invocation: true' <<< "$(awk '{ sub(/\r$/, "") } /^---$/ { if (++n == 2) exit } n == 1' "$here/../skills/$1/SKILL.md")"
+}
+expect "run can start from conversation" eval '! typed_only run'
+expect "setup has to be typed"           typed_only setup
+expect "config has to be typed"          typed_only config
 
 echo "Inherited Claude Code session variables are cleared"
 out=$(cd "$repo" && CLAUDECODE=1 CLAUDE_CODE_ENTRYPOINT=sdk-ts ANTHROPIC_BASE_URL=https://inherited.invalid \
@@ -153,6 +183,12 @@ expect "baseline is the start commit"    has "$out" "\"suite_baseline_file\":\".
 out=$(cd "$repo" && FAKE_MODE=maxturns FAKE_COMMIT=1 bash "$runner" --ticket 12 --task "$tmp/task.md" --step fix-2 \
   --role fix --engine sonnet --suite "$st" 2>"$tmp/stderr.txt"); rc=$?
 expect "failed step skips the suite"     is "$(wc -l < "$counter" | tr -d ' ')" 2
+mode=success step --step fix-2 --role fix --engine sonnet --suite "$st" --suite-from "$head1"
+expect "run again with nothing to add: --suite-from counts the failed try's commit" is "$(wc -l < "$counter" | tr -d ' ')" 3
+mode=success step --step fix-2 --role fix --engine sonnet --suite "$st" --suite-from HEAD
+expect "...and nothing since it: no suite run" has "$out" '"automated_exit_code":null'
+mode=success step --step fix-2 --role fix --engine sonnet --suite-from HEAD
+expect "--suite-from needs --suite"      is "$rc" 2
 mode=success step --step review-4 --role review --engine sonnet --suite "$st"
 expect "suite refused off implement/fix" is "$rc" 2
 git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m four
@@ -207,6 +243,25 @@ left=$(leftovers)
 expect "child processes stopped too"     is "$left" ""
 [ -n "$left" ] && printf '        left running: %s\n' "$left"
 
+echo "A judgment: a fixed JSON shape, and no tools"
+printf '{"type":"object","properties":{"level":{"type":"string"}}}\n' > "$tmp/shape.json"
+step --step level-1 --role judge --engine sonnet --schema "$tmp/shape.json"
+expect "exits 0"                         is "$rc" 0
+args=$(cat "$tmp/out/args.txt")
+expect "passes the shape"                has "$args" $'--json-schema\n{"type":"object","properties":{"level":{"type":"string"}}}'
+expect "no built-in tools"               has "$args" $'--tools\n\n'
+expect "no MCP servers"                  has "$args" '--strict-mcp-config'
+expect "no skills"                       has "$args" '--disable-slash-commands'
+expect "nothing is allowed"              hasnt "$args" '--allowedTools'
+expect "sends the judge prompt"          file_has "$tmp/out/stdin.txt" '# Factory judge'
+expect "...and the question"             file_has "$tmp/out/stdin.txt" 'Do the thing for #12.'
+step --step level-1 --role judge --engine sonnet
+expect "refused without a shape"         is "$rc" 2
+step --step level-1 --role judge --engine sonnet --schema "$tmp/shape.json" --allow 'Bash(npm test:*)'
+expect "refused with an allow rule"      is "$rc" 2
+step --step review-1 --role review --engine sonnet --schema "$tmp/shape.json"
+expect "a shape is only for a judgment"  is "$rc" 2
+
 echo "Engine check"
 run --check --engine sonnet
 expect "plan engine usable"              has "$out" '"usable":true'
@@ -244,6 +299,7 @@ out=$(cd "$repo" && CLAUDECODE=1 FAKE_MODE=success bash "$usage" snapshot 2>"$tm
 expect "no usage reported exits 1"       is "$rc" 1
 expect "says why"                        has "$out" '"ok":false'
 expect "snapshot clears session vars"    file_hasnt "$tmp/out/env.txt" 'CLAUDECODE='
+expect "snapshot can't take a notice"    file_has "$tmp/out/env.txt" 'FACTORY_WORKER=1'
 uplan report
 expect "report without --since exits 2"  is "$rc" 2
 
@@ -404,10 +460,10 @@ touch "$lv"
 FACTORY_LANE_POLL_MS=100 node "$here/../runner/watch-lane.js" "$(native "$lf")" > "$tmp/lane.out" 2>&1 &
 lane_pid=$!
 cp "$sv" "$tmp/lane-b.jsonl"
-for _ in $(seq 1 30); do grep -q 'VERDICT' "$tmp/lane.out" && break; sleep 0.2; done
+for _ in $(seq 1 150); do grep -q 'VERDICT' "$tmp/lane.out" && break; sleep 0.2; done
 printf '{"seq":2,"log":"%s","at":%s}\n' "$(native "$tmp/lane-b.jsonl")" "$(node -p 'Date.now()')" > "$lf"
 touch "$tmp/lane-b.jsonl"
-for _ in $(seq 1 30); do grep -q 'lane-b' "$tmp/lane.out" && grep -c VERDICT "$tmp/lane.out" | grep -q 2 && break; sleep 0.2; done
+for _ in $(seq 1 150); do grep -q 'lane-b' "$tmp/lane.out" && grep -q 2 <<< "$(grep -c VERDICT "$tmp/lane.out")" && break; sleep 0.2; done
 kill "$lane_pid" 2>/dev/null; wait "$lane_pid" 2>/dev/null
 lane_out=$(cat "$tmp/lane.out")
 expect "first step shown"                has "$lane_out" "lane-a"
@@ -429,7 +485,9 @@ guard="$here/../runner/shutdown-guard.js"
 gruns="$tmp/guard-runs"
 gstate() { node -e 'const s=require(process.argv[1]);console.log(s.status+"|"+(s.reason||""))' "$(native "$gruns/shutdown.json")"; }
 gwait() { # gwait <seconds>: until the fake shutdown ran, or the time is up
-  local i=0; while [ ! -f "$gruns/shut.txt" ] && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done; }
+  local i=0; while [ ! -f "$gruns/shut.txt" ] && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done
+  # The guard saves its state just after that.
+  while has "$(gstate)" 'shutting_down' && [ "$i" -lt "$(($1 * 5))" ]; do sleep 0.2; i=$((i + 1)); done; }
 g() { (cd "$repo" && FACTORY_SHUTDOWN_POLL=0.2 FACTORY_SHUTDOWN_CMD="echo shut > \"$(native "$gruns/shut.txt")\"" \
   node "$guard" "$@" --runs "$(native "$gruns")" 2>"$tmp/stderr.txt"); }
 rm -rf "$gruns"
@@ -455,6 +513,91 @@ expect "cancelled: no shutdown"          [ ! -f "$gruns/shut.txt" ]
 out=$(g arm --idle 1h --grace 3s); out=$(g now); sleep 1; out=$(g cancel); sleep 3
 expect "cancel during the grace period"  [ ! -f "$gruns/shut.txt" ]
 expect "state says cancelled"            has "$(gstate)" 'cancelled|'
+if [ -r "/proc/$$/winpid" ]; then
+  # The cancel comes while the guard is scheduling the shutdown, before it has saved that it did.
+  cat > "$tmp/fake-shutdown.js" <<'S'
+const fs = require('fs'), path = require('path');
+fs.appendFileSync(path.join(process.env.FAKE_RUNS, 'exe.txt'), process.argv[2] + '\n');
+if (process.argv[2] === '/s') fs.writeFileSync(path.join(process.env.FAKE_RUNS, 'shutdown.cancel'), 'cancel\n');
+S
+  w() { (cd "$repo" && unset FACTORY_SHUTDOWN_CMD && FAKE_RUNS="$(native "$gruns")" FACTORY_SHUTDOWN_POLL=0.2 \
+    FACTORY_SHUTDOWN_EXE="$(native "$tmp/fake-shutdown.js")" node "$guard" "$@" --runs "$(native "$gruns")" 2>"$tmp/stderr.txt"); }
+  out=$(w arm --idle 1h --grace 300s); out=$(w now)
+  i=0; until has "$(gstate)" 'cancelled|' || [ "$i" -ge 300 ]; do sleep 0.2; i=$((i + 1)); done
+  expect "a cancel while it is scheduled"  is "$(tr '\n' ' ' < "$gruns/exe.txt")" '/s /a '
+  expect "...leaves it cancelled"          has "$(gstate)" 'cancelled|'
+fi
+
+wait "$scheduler_pid"; scheduler_rc=$?
+rc=$(cat "$tmp/worktree-rc.txt")
+printf '\n'
+cat "$tmp/worktree-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/worktree-tests.txt")
+expect "the worktree tests all pass"     is "$rc" 0
+
+wait "$ticket_pid"; rc=$?
+printf '\n'
+cat "$tmp/ticket-runner-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/ticket-runner-tests.txt")
+expect "the ticket runner tests all pass" is "$rc" 0
+
+wait "$judgment_pid"; rc=$?
+printf '\n'
+cat "$tmp/judgment-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/judgment-tests.txt")
+expect "the judgment tests all pass"     is "$rc" 0
+
+wait "$recovery_pid"; rc=$?
+printf '\n'
+cat "$tmp/recovery-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/recovery-tests.txt")
+expect "the recovery tests all pass"     is "$rc" 0
+
+wait "$merge_pid"; rc=$?
+printf '\n'
+cat "$tmp/merge-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/merge-tests.txt")
+expect "the merge tests all pass"        is "$rc" 0
+
+wait "$prep_pid"; rc=$?
+printf '\n'
+cat "$tmp/worktree-prep-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/worktree-prep-tests.txt")
+expect "the worktree prep tests all pass" is "$rc" 0
+
+wait "$directions_pid"; rc=$?
+printf '\n'
+cat "$tmp/directions-tests.txt"
+printf '\n'
+out=$(tail -n 1 "$tmp/directions-tests.txt")
+expect "the directions tests all pass"   is "$rc" 0
+
+rc=$(cat "$tmp/steer-rc.txt")
+printf '\n'
+cat "$tmp/steer-tests.txt"
+printf '\n'
+out=$(grep 'tests passed' "$tmp/steer-tests.txt")
+expect "the steer tests all pass"        is "$rc" 0
+
+rc=$(cat "$tmp/play-fix-rc.txt")
+printf '\n'
+cat "$tmp/play-fix-tests.txt"
+printf '\n'
+out=$(grep 'tests passed' "$tmp/play-fix-tests.txt")
+expect "the play-fix tests all pass"     is "$rc" 0
+
+rc=$scheduler_rc
+printf '\n'
+cat "$tmp/scheduler-tests.txt"
+printf '\n'
+out=$(grep 'tests passed' "$tmp/scheduler-tests.txt")
+expect "the scheduler tests all pass"    is "$rc" 0
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

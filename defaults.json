@@ -3,7 +3,8 @@
   "roles": {
     "implementer": "sonnet",
     "reviewer": "sonnet",
-    "tester": "sonnet"
+    "tester": "sonnet",
+    "runner": "sonnet"
   },
   "fallback": {},
   "ready_label": "ready-for-agent",
@@ -22,16 +23,20 @@
     "implement": 60,
     "fix": 40,
     "review": 20,
-    "test": 45
+    "test": 45,
+    "setup": 15
   },
   "test_command": null,
+  "worktree_setup": null,
+  "worktree_copy": [],
+  "max_parallel_tickets": 2,
   "max_budget_usd": null,
   "max_fix_rounds": 2,
   "mode": "auto",
   "review_and_test": "parallel",
-  "on_blocked": "revert",
+  "_deprecated": { "on_blocked": "Ignored. Blocked tickets keep their worktrees and branches." },
   "close_done": false,
-  "watch": "auto",
+  "watch": false,
   "usage_report": true,
   "shutdown_idle_minutes": 90,
   "rate_limit_retries": 2,

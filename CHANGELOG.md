@@ -1,5 +1,98 @@
 # Changelog
 
+## Unreleased
+
+- Play-test fixes for merged tickets: `scheduler.js fix <ticket>`, with what the user said on stdin. It runs in a
+  new worktree from the current work branch, as a fix step (`fix-play-<n>`) and a review of only the fix's
+  commits, and merges as usual. The first attempt goes on in the implementer's session if that can be found,
+  else it starts fresh. If that fails its review, or the user says it is still wrong (`--still`), the next one
+  uses `roles.fixer` when set. After two attempts at the same problem it stops and says what was tried. They
+  don't count toward `max_fix_rounds`. The files of the earlier run move to `.factory/runs/<n>/run-<k>/`, and
+  an old ticket branch with commits of its own is renamed to `kept/<n>-<commit>`. In conversation, "#123 still
+  doesn't open" starts one.
+- A direction can be given while a ticket runs, and `directions.js add` says which step gets it. One that comes
+  during or after the implement step gets a fix step of its own (`fix-directions-<n>`) and the usual checks,
+  without using up a fix round. One that comes during a check joins the fix round if that check fails. One
+  that comes after the checks passed is applied before the ticket is merged. `state.json` records the
+  directions each step was given (`directions_given`) and those that are in the work (`directions_applied`).
+- What you say about how a ticket should be done is saved word for word in `.factory/runs/<n>/directions.md`
+  (`runner/directions.js add <n>`), and every implement, fix, review and test step gets it under
+  **Directions from the user**. A direction wins over the ticket: the reviewer reports an ignored one, and
+  doesn't report a followed one as out of scope. The issue is no longer edited for this, and
+  the comment on a blocked ticket with directions points to its report instead of giving the reason.
+- Tickets can be started from conversation: "let's start on #123" gets a short read of the ticket and one
+  question, then queues it. Plain words map to the options, and "how is it going?" is answered from the
+  board and the ticket's report. `session.js status` prints the board and whether its scheduler is really
+  running. Typed `/factory:run` commands don't ask the new question, and no longer
+  ask whether to resume when the scheduler is already working. Background workers can't start tickets.
+  `setup` and `config` still have to be typed. `docs/conversation-checks.md` lists phrases to check by hand.
+- A step with a lot of output that ended because of usage or a rate limit is recognized as such again, so
+  the fallback engine or the retry isn't skipped.
+- Asking again for a ticket that ran out of usage keeps the new options and waits, and starts it from the
+  beginning if its worktree was removed. A resumed fix that changes nothing is followed by another fix
+  round, or blocks the ticket, instead of a review of no changes. Ready tickets that ended can run again.
+- The scheduler runs queued tickets side by side, up to `max_parallel_tickets` (default 2; set it to 1
+  to run one after another). Tickets started together share the same starting commit, so they don't see
+  each other's changes, and merges still happen one at a time. A ticket waits until every ticket its
+  **Blocked by** section or GitHub blocking link names has merged, and starts from the branch that has
+  them; a ticket whose blocker is blocked keeps waiting, and one whose blocker is open and not queued
+  isn't started, each saying why on the board. `scheduler.js queue --wait <ticket>:<other>:<files>` adds
+  a wait between queued tickets that change the same part of a file, with that reason on the board. When
+  an engine runs out of usage in one runner the others switch to their fallback on their next step; a
+  request lets engines be tried again. Tests cover two runners at once on Windows, and force-killing a
+  runner repeatedly while several tickets run: its worker and everything it started end, and the others
+  keep running.
+- Each new ticket worktree is prepared before the implement step. `worktree_setup` runs once in it
+  (blocking the ticket with its output if it fails or runs longer than `timeout_minutes.setup`);
+  `worktree_copy` copies the named git-ignored files in without ever committing them, naming missing
+  files in the report. Every step and test suite in a worktree gets the same `FACTORY_PORT`, with no
+  two live worktrees sharing one. `/factory:setup` proposes these settings with `max_parallel_tickets`
+  and checks the project's test, lint and typecheck commands ignore `.factory/worktrees/`;
+  `/factory:config` shows and changes them. Existing projects need no change.
+- A merge fix interrupted during its second try resumes that try on `resume`, rather than re-reviewing the
+  rejected first one. A fix accepted on its second try leaves fresh tries for a later, different merge
+  problem.
+- `runner/scheduler.js queue <ticket>...`: run tickets one after another in the background and merge each one
+  that passes into the work branch, at exactly the commit the suite passed on. `status/board.json` lists
+  every ticket. A conflict or new suite failures go back to the ticket's runner, which judges the failures,
+  fixes a conflict or the new failures with a fix step, and has the fix reviewed (only its own commits and,
+  for a conflict, how it was resolved). These tries don't count toward `max_fix_rounds`; after two failed
+  tries the ticket is blocked and the work branch is unchanged. Failures already on the work branch don't
+  stop the merge. Uncommitted files in the way are named, never touched. `scheduler.js resume` goes on with
+  what is left. `/factory:run` doesn't use it yet.
+- A review can report a `[ticket]` problem when the ticket itself is wrong and no commit could meet it,
+  giving the reason. The ticket runner then blocks the ticket at once with that reason, without starting
+  a fix step or using up fix rounds; merge fixes block instead of starting another try. Other failed
+  reviews work as before.
+- `ticket-runner.js start <ticket> --branch <branch>`: start from a branch that isn't checked out.
+- `run-step.sh --role suite`: only run the test suite, with no worker.
+- On Windows, ending a step with `taskkill /T` no longer leaves programs running that its worker had
+  started. A step that times out while its worker is still starting keeps its "timed out" note.
+- `runner/ticket-runner.js start <ticket>`: take one ticket through implement, review and test in the
+  background, in its own git worktree, ending in a short report. It goes on after the session that
+  started it closes. `/factory:run` doesn't use it yet.
+- The background runner handles failures as `/factory:run` does: fix rounds with a re-test and a fix
+  review, one rerun of a failed step, one move of a simple ticket to the complex engines, waiting out rate
+  limits, and fallbacks. A blocked ticket's report says what failed and what was tried. With no fallback
+  left, a ticket ends as `out_of_usage` instead of blocked. Uncommitted leftovers are stashed.
+- `run-step.sh --suite-from <sha>`: run the suite after a step that was run again and only finished what
+  its first try had committed.
+- New role `runner` (default `sonnet`): the engine the background runner asks, in one short call without
+  tools, for a ticket's level, whether to test it, and which suite failures are new. Labels and settings
+  that decide come first. After two bad answers it uses complex, tested, and "the failure is new". Each
+  judgment and its reason is in the ticket's `state.json`.
+- `run-step.sh --role judge --schema <file>`: a step that answers one question in a fixed JSON shape.
+- Node.js is now required, and `/factory:setup` checks for it.
+- `run-step.sh --runs-dir <dir>`: run a step in a git worktree and keep its run files in the main
+  folder's `.factory/runs`. Settings are read from the main folder too. The worker's file tools are
+  limited to the worktree and its ticket's run folder; its Bash commands are not a security boundary.
+- Ending `run-step.sh` early, even by force, now ends the worker and everything it started. On
+  Windows this and a timeout also reach programs that were missed before, such as a dev server
+  started with `npm run`. There, each worker and suite now runs in a Windows job object
+  (`runner/step-job.ps1`), which adds about half a second. If that can't be set up, the step stops
+  with an error.
+- A suite result kept for a commit is put in place whole, so another step never reads half of one.
+
 ## 0.1.13
 
 Step status in the herdr app, clean panes, and the orchestrator beside its steps.

@@ -26,9 +26,8 @@ checks only a person can do.
                  └────────────────────────────────────────────────────────────────┘
 ```
 
-- **The orchestrator is your Claude Code session.** It never writes the project's code. It starts each
-  step with `runner/run-step.sh`, reads a one-line JSON summary, moves the issue's labels, and keeps
-  `.factory/runs/state.json` so a run that stops can resume.
+- **Your Claude Code session runs preflight and queues the tickets.** The detached scheduler starts
+  workers, merges passing tickets, updates GitHub, and writes the combined report while you keep working.
 - **Every step is a fresh headless `claude -p` run** with its own role prompt (`roles/`), the project's
   `.factory/project.md`, its own permissions, a turn limit, and a wall-clock timeout.
 - **Review and test run in parallel.** Review only reads the committed diff and test runs the program,
@@ -48,6 +47,7 @@ checks only a person can do.
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) with the `claude` CLI on your PATH
 - [GitHub CLI](https://cli.github.com/) (`gh`), signed in, and a repository with a GitHub remote
+- [Node.js](https://nodejs.org/) (`node`) on your PATH
 - bash: built in on macOS and Linux. On Windows, Git Bash, which Claude Code on Windows already requires
 - Tickets as GitHub issues, ideally with an **Acceptance criteria** checklist and a **Blocked by**
   section listing `#numbers`
@@ -69,9 +69,12 @@ Then, in each repository you want to use it in:
 
 Setup checks your tools, reads the codebase to draft `.factory/project.md` (how to build, test and look
 at the product) and `.factory/config.json`, and runs the commands in them to check they work, including
-the test suite once to record which tests already fail. It then shows you the drafts, the results and
-the labels it would create, and writes nothing until you confirm. Last, it checks every engine. Commit the `.factory/` files it writes; run output goes to `.factory/runs/`, which
-is git-ignored.
+the test suite once to record which tests already fail. It proposes `worktree_setup` (how to prepare a
+new worktree, such as `npm ci`), `worktree_copy` (git-ignored local files each worktree needs) and
+`max_parallel_tickets`, and checks that the project's test, lint and typecheck commands don't pick up
+files in `.factory/worktrees/`. It then shows you the drafts, the results and the labels it would create,
+and writes nothing until you confirm. Last, it checks every engine. Commit the `.factory/` files it
+writes; run output goes to `.factory/runs/`, which is git-ignored.
 
 ## Use
 
@@ -86,32 +89,32 @@ is git-ignored.
 /factory:run queue shutdown      turn the computer off when the run ends or gets stuck
 ```
 
-**Shutdown.** With `shutdown`, the computer turns off two minutes after the run ends, whether it
-finished or stopped (out of usage, say), with the final report also saved to `.factory/runs/report.md`.
-A watchdog (`runner/shutdown-guard.js`, needs node) runs as its own process from the start of the run.
-If nothing under `.factory/runs/` changes for `shutdown_idle_minutes` (default 90), it decides the run
-is stuck and shuts down by itself. That covers a hung step, a prompt nobody answers, or the
-orchestrating session running out of usage. Say "cancel shutdown" to stop it, or run
-`node <plugin>/runner/shutdown-guard.js cancel` from the project. On Windows, `shutdown /a` also stops
-a shutdown that is counting down. On Linux it uses `systemctl poweroff`, which must work without sudo
-for your user.
+Or just say it. "Let's start on #412" gets a short read of the ticket, with what it will change and what
+is unclear, and one question: anything to steer, or go? Say "start #412, just go" to skip the question.
+Plain words work for the options ("start 412 and 413, skip testing"), and "also start #420" adds a ticket
+beside the ones running. Workers see only the issue, so a change you ask for at that point is added to it.
+Ask "how are the tickets going?" at any time. Talking about an issue starts nothing.
 
-The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
-unattended. Every worker writes short progress notes as it goes: one line each, such as
-`The first Call is made at Shift start, so I'll plan it during Prep.` The live view shows those notes
-with their times, a count of the tools used between them, and a short final answer.
+The command checks the project, confirms any uncommitted changes, and queues eligible tickets.
+It makes tickets with clearly overlapping file changes wait. `queue` skips issues already on the
+board awaiting their final label. Mode, engine, fallback and watch overrides belong to the command.
 
-- **In [herdr](https://herdr.dev)** (Claude Code running in a pane of the herdr app or of standalone herdr) the view is on
-  by default. The steps show in a `factory · <repo>` space, opened in the background, as one grid: implement
-  and fix steps on the left, review top right, test bottom right. Every ticket reuses the same three
-  panes, each step under a `#<n> <step>` header, so you see all of a run's agents at once.
-  In the herdr app the panes show only the steps (no shell prompt), and the orchestrator moves into
-  that space on the first step, left of the steps, and the space is shown, so the whole run is on one
-  screen (implement top right, review and test below it). Set `FACTORY_HERDR_MOVE=0` to keep the
-  orchestrator where you started it.
-- **Elsewhere**, set `watch` to `true` (or add `watch` to the run's arguments). In the Claude Code
-  desktop app the view opens as a tab of the Terminal panel; otherwise the runner opens a terminal
-  window (a tab of one "factory" window in Windows Terminal).
+The next Claude Code reply after a command finishes ends with a single line such as
+`#412 finished, 2 checks for you`. A later session can deliver it if the original session closed.
+Ask for the combined report to see the checks, or run
+`node <plugin>/runner/session.js report [command-id]`.
+If an upgrade finds an unfinished run in `.factory/runs/state.json`, Factory reports where it was saved.
+
+**Shutdown.** With `shutdown`, the scheduler requests shutdown after writing the report and letting
+other active work finish. A watchdog can also shut down if the run stops progressing. The idle
+threshold is the larger of `shutdown_idle_minutes` and the longest step timeout plus 30 minutes.
+There is a two-minute grace period. Run `node <plugin>/runner/shutdown-guard.js cancel` from the
+project to cancel it. If the watchdog can't be started, the report says so. On Windows, `shutdown /a` also stops a shutdown that is counting down.
+On Linux, `systemctl poweroff` needs to work for your user.
+
+**Live view.** Workers run headless by default. Set `watch` to `true` or add `watch` to a command to
+watch one ticket at a time. The view shows progress notes and step results in [herdr](https://herdr.dev)
+or in a terminal window. In herdr it reuses the implement, review and test panes.
 
 You can also watch any step yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from
 the project, or see everything it did (thinking, each tool call and result) with
@@ -179,19 +182,23 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 |---|---|---|
 | `roles.implementer` / `.reviewer` / `.tester` | `sonnet` | Engine per role. The first fix round uses the implementer's engine, resuming its session. A role can instead be `{ "simple": "<engine>", "complex": "<engine>" }`: the orchestrator rates each ticket simple or complex before implementing (labels `factory:simple` / `factory:complex` force it; unsure means complex) and uses that level's engine. A simple ticket whose implement step fails twice, or whose review still fails after one fix round, is escalated to complex. |
 | `roles.fixer` | unset | Optional engine for fix rounds after the first: when a fix still fails its checks, the next round starts a fresh session on this engine (e.g. a cheap implementer with `"fixer": "sonnet"`). Unset: every fix round uses the implementer. Also a run option, `fixer=<engine>`. |
+| `roles.runner` | `sonnet` | One engine, which the background runner asks for the three things a script can't decide: a ticket's level, whether to test it (`auto`), and which suite failures are new. Each is one short call with no tools and a fixed answer shape, so a cheap engine will do. Labels and settings that decide come first, with no call. After two bad answers it takes the careful choice: complex, tested, and the failure is new. |
 | `fallback` | `{}` | Engine → engine to switch to when it runs out of usage. |
 | `ready_label` | `ready-for-agent` | Label `queue` picks up; removed when a ticket is done. |
 | `allow.implement` / `.review` / `.test` | `[]` | Extra permission rules per role, e.g. `"Bash(npm test:*)"`. |
 | `max_turns.<role>` | 200 / 120 / 60 / 80 | Turn limit for implement / fix / review / test. |
-| `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. |
+| `timeout_minutes.<role>` | 60 / 40 / 20 / 45 | Wall-clock limit; the step is stopped when it runs out. `timeout_minutes.setup` (default `15`) is how long `worktree_setup` may run. |
 | `test_command` | `null` | The project's automated test command. When set, the runner runs it once after each implement or fix step that commits, and before each test step, reusing the result at the same commit. Workers never run the full suite themselves: implementers run only the tests for what they changed, and new failures (compared with the suite at the step's starting commit, or the known failures in project.md) go to a fix round. |
+| `worktree_setup` | `null` | A command run once in each new ticket worktree before the implement step, such as `"npm ci"`. If it fails or runs longer than `timeout_minutes.setup`, the ticket is blocked with its output. |
+| `worktree_copy` | `[]` | Files and folders relative to the repository root, e.g. `[".env", "assets/music/*.ogg"]`. Only regular files ignored by Git in both checkouts are copied. Links, Git pathspec magic and Factory's runs and worktrees folders are excluded. Missing paths appear in the report. |
+| `max_parallel_tickets` | `2` | Most tickets that may run at once, each in its own worktree. Set `1` for a project that can't run twice at once, such as a heavy Unity project. Merges still happen one at a time. |
 | `max_budget_usd` | `null` | Per-step spend limit (`--max-budget-usd`, API billing only). |
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
-| `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
+| `on_blocked` | Deprecated | Ignored. A blocked ticket keeps its worktree and branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
-| `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where the steps show in one herdr grid with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
+| `watch` | `false` | Open live views for one ticket at a time. The old `"auto"` value is treated as off. |
 | `shutdown_idle_minutes` | `90` | With the `shutdown` run option: how long `.factory/runs/` may go unchanged before the run counts as stuck and the computer shuts down. Keep it above your longest `timeout_minutes`. |
 | `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
@@ -222,23 +229,208 @@ can add commands but can't reopen anything below.
 | `gh pr`, `gh issue edit/close/comment/create`, `gh api`, `gh repo`, `gh label`, `gh release` | no | no | no |
 | `rm`, `rmdir` | no | no | no |
 | Sub-agents | yes | no | no |
+| Start more tickets (`/factory:run`) | no | no | no |
 | Project commands | `allow.implement` | `allow.review` | `allow.test` |
 
 The orchestrator (your session) does the labelling, commenting, stashing of leftovers, and reverting
 of blocked tickets, under your normal Claude Code permissions.
 
+## Running one ticket in the background
+
+`/factory:run` doesn't use this yet. From the project's main folder, on your work branch:
+
+```sh
+node <plugin>/runner/ticket-runner.js start 412
+```
+
+This starts a runner of its own for #412 and returns. The runner goes on when you close the session that
+started it. It works in the git worktree `.factory/worktrees/412`, on the branch `factory/412`, so your
+main folder doesn't change. It implements the ticket, then reviews and tests it, and writes
+`.factory/runs/412/report.md`. It asks the `roles.runner` engine for the ticket's level, whether to test it
+and which suite failures are new; each answer and its reason is in `state.json`. It never merges, pushes, or changes anything on GitHub.
+
+Before the implement step in each new worktree, the runner copies the git-ignored files listed in
+`worktree_copy` from the main folder and runs `worktree_setup`, if one is set. Missing copied files are
+named in the report, and a setup command that fails or runs too long blocks the ticket with its output.
+Each live worktree gets its own `FACTORY_PORT` (from 4100), passed to every step and test suite that runs
+in it, so two dev servers don't collide.
+
+Git normally leaves copied files out of commits. Keep their ignore rules in place and avoid
+force-adding them. Docs uses the same preparation. If the scheduler stops during Docs setup,
+it checks the saved setup result on restart. If completion is uncertain, it reports the interruption
+instead of repeating a command that may already have changed the worktree.
+
+Suite results in `.factory/runs/suite/` are shared by commit across worktrees. This assumes the
+same tests and expected results regardless of port or local environment. If the command, dependencies
+or environment change without a new commit, clear the affected cached results while the runners
+are idle. Worktree setup never uses this cache.
+
+It handles failures as `/factory:run` does, without asking anyone:
+
+- What the review, the test and the suite find goes into one fix round, then a re-test of the failed steps
+  and a review of only the fix, up to `max_fix_rounds`.
+- A review that finds the ticket itself wrong (a `[ticket]` problem that no commit could meet) blocks the
+  ticket at once with that reason, without a fix round.
+- A step that fails or times out runs once more, and a worker that didn't commit is asked to finish. A
+  simple ticket can move to the complex engines, once.
+- A rate limit is waited out. An engine out of usage gives way to its `fallback`. With none left the ticket
+  ends as `out_of_usage`, not blocked, with its work kept. There is no command yet to pick it up again.
+- A blocked ticket keeps its worktree and branch (`on_blocked` doesn't apply), and its report says what
+  failed and what was tried.
+- Files a step leaves uncommitted are stashed (`git stash list`) and named in the report.
+
+- **Progress**: `.factory/runs/412/state.json`, and `runner.log` beside it.
+- **Starting again** is refused while the ticket has a live runner, or a branch or worktree from an earlier
+  try. The message says what is in the way and how to clear it without losing work.
+- **On Windows**, the runner is started outside the job object that a terminal window can keep its programs
+  in. If Windows doesn't allow that, closing the window may end the runner; `start`, `state.json` and the
+  report then say so.
+
+### Directions
+
+What you say about a ticket ("use the blue one, leave the menu alone"), before it starts or while it runs,
+goes to its workers in your own words, and wins over the ticket where the two disagree. In conversation the factory
+saves it for you. By hand:
+
+```sh
+echo "Use the blue one" | node <plugin>/runner/directions.js add 412
+```
+
+Each direction is added to `.factory/runs/412/directions.md`. Every implement, fix, review and test step
+gets that file, and so do the questions about its level and whether to test it. Nothing of it is posted on
+the issue: if the ticket is blocked, the comment there points to the report instead of giving the reason.
+
+While a ticket runs, a new direction applies from its next step, and the command prints which step that is:
+
+- **Before the implement step starts**: that step gets it.
+- **During or after it**: a fix step of its own, `fix-directions-<n>`, then the usual checks. It doesn't count
+  toward `max_fix_rounds`.
+- **During a review or test**: once that ends. If the checks fail, the next fix round gets it along with what
+  they found. If no round is left, it gets its own step, along with what they found.
+- **After the checks passed**: a fix step and new checks before the ticket is merged, with fix rounds of their
+  own.
+- **After the merge**: no step gets it, and the command says so. Start a play-test fix for it (below).
+
+With `mode` `auto`, a ticket that wasn't to be tested is judged again after such a step. Reviews and tests get
+a direction once a fix step has had it. `state.json` has the directions each step was
+given under `directions_given`, and the ones in the work under `directions_applied`. Editing a direction in
+the file makes it a new one.
+
+Directions stay when the ticket is started again;
+edit or delete the file to change that.
+
+### Play-test fixes
+
+When a merged ticket doesn't work right, or you want it changed, say so: "#412 is merged but the siren never
+stops". It runs again to fix that, and merges like any other ticket. By hand:
+
+```sh
+echo "The siren never stops" | node <plugin>/runner/scheduler.js fix 412
+echo "It still doesn't" | node <plugin>/runner/scheduler.js fix 412 --still
+```
+
+- Your words are the problem to fix, and are kept with the ticket's directions. If you gave them as a direction
+  already, use `--saved` instead of giving them again.
+- A new runner works in a new worktree, made from the work branch you are on, which must have the ticket's merged
+  work. The steps are a fix, `fix-play-<n>`, and a review of only the fix's commits. There is no test step: its
+  steps to try are in the report, for you.
+- The first attempt goes on in the implementer's session when that can still be found, else it starts fresh with
+  the ticket's text. If it doesn't pass, or you say the same thing is still wrong (`--still`), the next attempt
+  uses `roles.fixer`, when it is set.
+- After two attempts at the same problem it stops. If the second failed its checks, the ticket is blocked and its
+  report says what was tried. If it was merged, another `--still` is refused, and says what was tried. Without
+  `--still` it is a new problem, with two attempts of its own.
+- Attempts don't count toward `max_fix_rounds`. What was merged earlier stays merged, whatever happens, and tickets
+  that were waiting for it don't wait for the fix, unless both change the same files.
+- The earlier run's report and other files move to `.factory/runs/412/run-1/` (then `run-2/`, and so on). If the
+  old branch `factory/412` has commits that aren't in the work branch, it is renamed to `kept/412-<commit>`.
+- While a fix is running, give a direction instead. After a blocked fix, remove its worktree first; the
+  command says how.
+
+## Queuing tickets in the background
+
+```sh
+node <plugin>/runner/scheduler.js queue 412 413
+node <plugin>/runner/scheduler.js queue --wait 413:412:src/audio.js 412 413
+```
+
+This queues the tickets, as one command, for the branch you are on, and returns. A scheduler in the background
+runs them as above, up to `max_parallel_tickets` at once, each in its own worktree, and merges each one that
+passes into that branch, one merge at a time. `/factory:run` uses this scheduler after preflight.
+
+- **Order**: a ticket starts only when the scheduler can verify that every ticket its **Blocked by** section
+  (or GitHub blocking link) names has merged into its target branch. For a closed issue outside the board,
+  the local `factory/<number>` branch can provide that evidence. A ticket whose blocker is blocked keeps waiting,
+  and one whose blocker is open and not queued isn't started; the board says which. `--wait
+  <ticket>:<other>:<files>` adds the same kind of wait between two queued tickets, with the reason that both
+  change the same part of `<files>` (comma-separated); it can be repeated.
+- **Side by side**: tickets that start together get the same starting commit, so they don't see each other's
+  changes while they work. Merges wait their turn.
+
+- **Merging**: your work branch is brought into the ticket's branch, in the ticket's worktree, and
+  `test_command` runs there. Then the work branch moves forward to exactly the commit that was tested, also
+  when you have another branch checked out. If it moved meanwhile, the merge starts over. Without a
+  `test_command` the ticket is merged without a suite run, and its report says so. Nothing is pushed.
+- **A conflict or a new failure** goes back to the ticket's runner, in the ticket's worktree. It says which
+  suite failures are new; failures already on the work branch don't stop the merge. For a conflict it runs a
+  fix step that resolves the conflicting files and finishes the merge commit; new failures go to a fix step
+  too. The runner checks for leftover conflict markers. The reviewer compares the resolved files with
+  both parents and checks the fix commits together, leaving out other tickets' work. An interrupted or
+  rejected fix still needs approval before it can merge. After two failed tries the ticket is blocked
+  and the work branch stays unchanged. These tries are separate from `max_fix_rounds`. If you fix it in
+  the ticket's worktree and commit, `queue` that ticket again. Its merge gets two fresh tries, including
+  a review of any pending resolution before the runner makes further changes.
+- **Out of usage**: when one runner finds an engine out of usage it is recorded for the project, and the
+  other runners switch to their `fallback` on their next step. With no `fallback` left the ticket ends as
+  `out_of_usage` and waits for the next request. Run `scheduler.js resume` to let runners try the engines again. A `queue` request does that too when no ticket is being worked on.
+- **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
+  Commit or move them, then run `scheduler.js resume`.
+- **The board**, `.factory/runs/status/board.json`, lists every ticket with its command, state (`waiting`,
+  `running`, `merging`, `merged`, `blocked`, `out_of_usage`), step, what blocks it (`blocked_by`), and what
+  it waits for (`waits_for.why`).
+- A merged ticket's worktree is removed, and its branch `factory/<ticket>` is kept. If the worktree can't be
+  removed yet, that is tried again later.
+- The scheduler ends when nothing can go on. If it was ended early, `queue` or `resume` starts one that
+  continues from the board.
+- The scheduler updates progress labels while tickets run. Once every ticket in a command has merged,
+  blocked or been skipped, a small implementer step handles the project's Docs instructions in a separate
+  worktree. Set the Docs section to `none` to skip it. The scheduler then sets final labels, comments on
+  blocked tickets and, with `close_done`, closes tested tickets with no human checks left. Use
+  `queue --parent 410 412 413` when 412 and 413 came from expanding 410. Repeat `--parent` for more
+  expanded parents. Only those parents are checked for closure once all their sub-issues are closed.
+  Docs and GitHub failures appear in the combined report at `.factory/runs/commands/<request>/report.md`.
+  Docs uses the same conflict resolution, fix review and suite comparison as a ticket. GitHub updates can
+  continue while the next ticket runs. On upgrade, the scheduler leaves completed commands from older
+  boards alone. It finishes commands that still had work in progress.
+
 ## Files a run writes
 
 ```
 .factory/runs/
-  state.json                     run progress; lets a run resume
-  <ticket>/<step>.task.md        what the orchestrator asked
+  state.json                     legacy state from older versions, if present
+  <ticket>/<step>.task.md        what the runner asked
   <ticket>/<step>.prompt.md      the full prompt sent (role + project + task)
   <ticket>/<step>.jsonl          live event stream
   <ticket>/<step>.stderr.txt     claude's stderr
   <ticket>/<step>.result.json    final result event; its "result" is the step's answer
   <ticket>/<step>.summary.json   ok, status, session id, cost, turns, duration
-  report.md                      with shutdown: the final report
+  <ticket>/state.json            background runner: where the ticket is
+  <ticket>/directions.md         what you said about how to do the ticket, in your own words
+  <ticket>/baseline.automated.txt  background runner: the suite at the starting commit, when it was kept
+  <ticket>/report.md             background runner: the result
+  <ticket>/run-<n>/              all of a ticket's files from before a play-test fix, oldest first
+  <ticket>/merge-gate            scheduler: closing while it merges the ticket, then merged
+  <ticket>/runner.lock           background runner: its process id and start time, while it runs
+  <ticket>/runner.log            background runner: what it did
+  <ticket>/merge-<n>.*           scheduler: the suite after a merge
+  status/board.json              scheduler: every ticket and command
+  requests/                      scheduler: what it was asked and hasn't done yet
+  ports.json                     each live worktree's FACTORY_PORT
+  engines-out/                  shared engine outages, reset by scheduler resume, or queue when idle
+  <ticket>/worktree-setup.*      worktree_setup's output and summary, when one is set
+  scheduler.lock, scheduler.log  scheduler: its process id and start time while it runs, and what it did
+  commands/<command>/report.md  combined report
+  notices/                      acknowledgements of completion lines shown in replies
   shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why
 ```
 
@@ -265,11 +457,13 @@ faster and cheaper than large ones. If a `tdd` skill is installed, the implement
 ```sh
 bash tests/run-tests.sh                  # runner tests; a fake claude, so no model calls
 claude plugin validate .                 # manifest checks
+# after changing skills/run/SKILL.md, try the phrases in docs/conversation-checks.md by hand
 claude --plugin-dir .                    # try the plugin from this checkout
 ```
 
-CI runs the tests on Linux, macOS and Windows, plus shellcheck. The runner is written for bash 3.2 (the
-macOS default) and needs nothing beyond standard Unix tools: no jq, Python or Node.
+CI runs the tests on Linux, macOS and Windows, plus shellcheck and a check that the JSON files parse. `run-step.sh` is written for bash 3.2
+(the macOS default) and needs nothing beyond standard Unix tools. The other scripts need Node, and nothing
+from npm.
 
 ## License
 

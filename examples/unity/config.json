@@ -13,5 +13,6 @@
   "timeout_minutes": {
     "test": 60
   },
-  "test_command": "unity command test run --mode editor --timeout 600 --result-only"
+  "test_command": "unity command test run --mode editor --timeout 600 --result-only",
+  "max_parallel_tickets": 1
 }

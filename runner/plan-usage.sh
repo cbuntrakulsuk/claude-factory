@@ -4,8 +4,10 @@
 # Usage (from anywhere inside the project's git repository):
 #   plan-usage.sh snapshot              ask Claude for the current usage now (one tiny Haiku call on your
 #                                       plan sign-in, about two seconds), record it, print it as JSON
-#   plan-usage.sh record <step.jsonl>   record the usage samples a step's log carries (run-step.sh does
-#                                       this after every step); prints nothing
+#   plan-usage.sh record <step.jsonl> [<runs dir>]
+#                                       record the usage samples a step's log carries (run-step.sh does
+#                                       this after every step); prints nothing. <runs dir>: the folder
+#                                       usage.log is in, when it isn't this repository's .factory/runs
 #   plan-usage.sh report --since <t>    usage used since epoch second <t>, per window, as JSON
 #
 # Claude reports utilization of two windows: the 5-hour one and the weekly (7-day) one, each with
@@ -70,6 +72,7 @@ case "${1-}" in
         [ "$name" = CLAUDE_CONFIG_DIR ] || unset "$name"
       done < <( { compgen -e 2>/dev/null || env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'; } |
                 grep -E '^(CLAUDE|ANTHROPIC)|^USE_(LOCAL|STAGING)_OAUTH$')
+      export FACTORY_WORKER=1 # session.js: this isn't the user's session, so it must not take their notices
       exec "$claude_bin" -p "Reply with just: ok" --output-format stream-json --verbose \
         --max-turns 1 --model haiku --tools "" < /dev/null > "$probe" 2>/dev/null
     )
@@ -88,6 +91,7 @@ case "${1-}" in
 
   record)
     [ -n "${2-}" ] || die "record needs a step log"
+    if [ -n "${3-}" ]; then runs=$3; usage_log="$runs/usage.log"; fi
     record_log "$2"
     ;;
 
