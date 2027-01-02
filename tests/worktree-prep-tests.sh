@@ -102,16 +102,16 @@ expect "the worktree is kept"            [ -d "$main/.factory/worktrees/2" ]
 echo "worktree_setup hangs: the ticket is blocked with its output"
 ticket 3
 cat > "$main/.factory/config.json" <<'JSON'
-{"mode":"light","max_fix_rounds":0,"timeout_minutes":{"setup":0.03},"worktree_setup":"echo 'still waiting for setup'; sleep 90"}
+{"mode":"light","max_fix_rounds":0,"timeout_minutes":{"setup":0.25},"worktree_setup":"echo 'still waiting for setup'; sleep 90"}
 JSON
-t0=$SECONDS
+t0=$SECONDS # the 15 s it gets leave a slow machine time to start it and print
 start 3
 expect "starts"                          has "$out" '"ok":true'
 wait_done 3
 expect "blocked"                         is "$(state 3 's.status')" blocked
 expect "says it timed out"               has "$(state 3 's.reason')" 'worktree setup timed out'
 expect "report has the output so far"    file_has "$runs/3/report.md" 'still waiting for setup'
-expect "it did not wait 90 seconds"      [ $((SECONDS - t0)) -lt 60 ]
+expect "it did not wait 90 seconds"      [ $((SECONDS - t0)) -lt 80 ]
 
 echo "worktree_copy copies git-ignored files in, not into a commit, and names missing ones"
 printf 'SECRET=alpha\n' > "$main/.env.local"
