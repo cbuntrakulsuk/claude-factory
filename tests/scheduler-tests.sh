@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scheduler.js and merge-ticket.js. run-tests.sh runs this too; on its own:
-# bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files|safety|finish|parallel|stop]. Without a part, all run side by side, each in a
+# bash tests/scheduler-tests.sh [queue|recover|merge|branch|block|usage|files|safety|finish|parallel|stop|handoff|requeue|outage|ready|guard]. Without a part, all run side by side, each in a
 # project of its own. No model calls (see fake-claude.sh) and no GitHub (see fake-gh.js). stop runs only on Windows.
 
 # The checks are called through expect and wait_until.
@@ -10,9 +10,10 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && { pwd -W 2>/dev/null || pwd -P; })
 part=${1-}
 if [ -z "$part" ]; then
   mkdir -p "$here/.tmp-scheduler"
-  for p in queue recover merge branch block usage files safety finish parallel stop; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-scheduler/$p.txt" 2>&1 & pids="${pids-} $!"; done
+  parts='queue recover merge branch block usage files safety finish parallel stop handoff requeue outage ready guard'
+  for p in $parts; do bash "${BASH_SOURCE[0]}" "$p" > "$here/.tmp-scheduler/$p.txt" 2>&1 & pids="${pids-} $!"; done
   rc=0; for pid in $pids; do wait "$pid" || rc=1; done
-  for p in queue recover merge branch block usage files safety finish parallel stop; do cat "$here/.tmp-scheduler/$p.txt"; done
+  for p in $parts; do cat "$here/.tmp-scheduler/$p.txt"; done
   exit "$rc"
 fi
 scheduler="$here/../runner/scheduler.js"
@@ -91,6 +92,208 @@ finish() {
   printf '\n%s scheduler %s tests passed, %s failed\n' "$pass" "$part" "$fail"
   [ "$fail" -eq 0 ]; exit
 }
+
+if [ "$part" = handoff ]; then
+  echo "Command options, ready-list deduplication and one completion notice"
+  export FAKE_BOARD=1
+  settings null
+  issue 31 32 33 34 35
+  printf '%s\n' "$hold" 'if [ "$call" = 1 ]; then FAKE_MODE=credit; return; fi' | before_work 31
+  printf 'answer="VERDICT: PASS\nNEEDS HUMAN:\n- Check the rendered page"\n' > "$tmp/answers/tester.sh"
+  ask queue --mode full --engine implementer=opus --engine tester=haiku --fallback haiku --no-watch 31
+  expect "the first command is accepted" is "$rc" 0
+  wait_until on 31 'running implement'
+  ask queue --ready-only 31 32
+  expect "a separate ready-list command is accepted" is "$rc" 0
+  touch "$tmp/answers/31.go"
+  wait_until idle
+  expect "the ready-list command owns only its new ticket" is "$(get "$board" 'JSON.stringify(s.commands[1].tickets)')" '[32]'
+  expect "full mode and tester override reach only ticket 31" is "$(get "$runs/31/state.json" 's.steps.find(x=>x.role==="test").engine')" haiku
+  expect "ticket 32 uses the saved mode and remains headless" is "$(get "$runs/32/state.json" 's.mode+" "+s.tested+" "+s.watching')" 'light false false'
+  expect "the override applies to fallback too" is "$(get "$runs/31/state.json" 's.steps.filter(x=>x.role==="implement").map(x=>x.engine+":"+x.status).join()')" 'opus:out_of_usage,haiku:ok'
+  expect "both commands finish" is "$(get "$board" 's.commands.filter(c=>c.report).length')" 2
+
+  session="$here/../runner/session.js"
+  stop_hook() {
+    (cd "$main" && node -e 'console.log(JSON.stringify({hook_event_name:"Stop",cwd:process.cwd(),last_assistant_message:process.argv[1],session_id:process.argv[2]}))' "$@" | node "$session" hook)
+  }
+  printf '{"tickets":[{"n":99,"status":"checking"}]}\n' > "$runs/state.json"
+  out=$(stop_hook "Queued." first)
+  expect "the hook requests notices but omits the full report" has "$out" '#31 finished, 1 check for you'
+  expect "legacy work is reported" has "$out" 'state.json (1 ticket left)'
+  expect "a concurrent reply cannot claim the same notices" is "$(stop_hook 'Another reply.' later)" ''
+  (cd "$main" && node -e 'console.log(JSON.stringify({hook_event_name:"SessionEnd",cwd:process.cwd(),session_id:"first"}))' | node "$session" hook)
+  out=$(stop_hook "A new reply." later)
+  expect "closing the first session lets the next reply show the notices" has "$out" '#31 finished, 1 check for you'
+  expect "all notices reach a later session" is "$(stop_hook "$(printf '#31 finished, 1 check for you\n#32 finished, 0 checks for you\nAn unfinished Factory run from an older version is saved in .factory/runs/state.json (1 ticket left).')" later)" ''
+  expect "sending them again is unnecessary" is "$(stop_hook 'All set.' later)" ''
+  out=$(cd "$main" && node "$session" report "$(get "$board" 's.commands[0].id')")
+  expect "the report is readable by request" has "$out" 'Check the rendered page'
+
+  printf 'FAKE_MODE=credit\n' > "$tmp/answers/33-reviewer.sh"
+  ask queue 33; wait_until idle
+  expect "a stopped review leaves the implementation available" is "$(ticket 33 't.state')" out_of_usage
+  printf 'answer="VERDICT: PASS"\n' > "$tmp/answers/33-reviewer.sh"
+  ask resume --current-branch; wait_until idle
+  expect "resume finishes a ticket that stopped during review" is "$(ticket 33 't.state')" merged
+  expect "resume keeps the original implementation" is "$(grep -c '^33 implementer$' "$tmp/out/calls.txt")" 1
+
+  echo "Shutdown waits for the report and other active work"
+  export FACTORY_SHUTDOWN_CMD='echo fake shutdown' FACTORY_SHUTDOWN_POLL=0.2
+  printf '%s\n' "$hold" | before_work 35
+  ask queue --shutdown 34
+  ask queue 35
+  wait_until on 35 'running implement'
+  guard_status() { [ "$(get "$runs/shutdown.json" 's.status')" = "$1" ]; }
+  wait_until guard_status armed
+  expect "a second ticket keeps shutdown armed" guard_status armed
+  touch "$tmp/answers/35.go"
+  wait_until idle
+  wait_until guard_status shutting_down
+  expect "shutdown was triggered after reports for both tickets" is "$(get "$board" 's.commands.slice(-2).filter(c=>c.report).length')" 2
+  (cd "$main" && node "$here/../runner/shutdown-guard.js" cancel) >/dev/null
+
+  cat > "$tmp/answers/32-implementer.sh" <<'S'
+echo revised > work-32.txt
+git add work-32.txt
+git commit -qm "Update (#32)"
+answer="SUMMARY: Revised ticket 32.
+COMMIT: $(git rev-parse HEAD)"
+S
+  ask queue --explicit 32; wait_until idle
+  expect "an individually named finished ticket can run again" is "$(git_main show work:work-32.txt)" revised
+  finish
+fi
+
+if [ "$part" = requeue ]; then
+  echo "A resumed fix that changes nothing is not reviewed as if it had"
+  printf '{"mode":"light","max_fix_rounds":2,"test_command":null}\n' > "$main/.factory/config.json"
+  issue 41 42
+  cat > "$tmp/answers/41-reviewer.sh" <<'S'
+if [ "$call" = 1 ]; then answer="VERDICT: FAIL
+PROBLEMS:
+- missing null check"; else answer="VERDICT: PASS"; fi
+S
+  cp "$tmp/answers/41-reviewer.sh" "$tmp/answers/42-reviewer.sh"
+  # Call 2 is the fix that is cut off, 3 and 4 its resumed tries, and 5 the next fix round.
+  cat > "$tmp/answers/41-implementer.sh" <<'S'
+case "$call" in
+  1) echo work > "work-$ticket.txt"; git add .; git commit -qm "Work (#$ticket)" ;;
+  2) echo half > half.txt; FAKE_MODE=credit ;;
+  5) echo fixed > "work-$ticket.txt"; git add "work-$ticket.txt"; git commit -qm "Fix (#$ticket)" ;;
+esac
+answer="SUMMARY: Work.
+COMMIT: $(git rev-parse HEAD)"
+S
+  cp "$tmp/answers/41-implementer.sh" "$tmp/answers/42-implementer.sh"
+  ask queue 41; wait_until idle
+  expect "the fix is cut off" is "$(ticket 41 't.state')" out_of_usage
+  expect "...and the report says what is open" file_has "$runs/41/report.md" 'missing null check'
+  ask resume; wait_until idle
+  expect "another fix round follows" is "$(ticket 41 't.state') $(git_main show work:work-41.txt)" 'merged fixed'
+  expect "the empty fix was not reviewed" is "$(grep -c '^41 reviewer$' "$tmp/out/calls.txt")" 2
+  expect "the report leaves out what was fixed" is "$(grep -c 'missing null check\|cut off are still' "$runs/41/report.md")" 0
+  expect "...and so does the combined one" is "$(grep -c 'missing null check\|cut off are still' "$(get "$board" 's.commands[0].report')")" 0
+
+  printf '{"mode":"light","max_fix_rounds":1,"test_command":null}\n' > "$main/.factory/config.json"
+  ask queue 42; wait_until idle
+  ask resume; wait_until idle
+  expect "without a round left it is blocked" is "$(ticket 42 't.state')" blocked
+  expect "...for what the review found" has "$(ticket 42 't.problems.join()')" 'missing null check'
+  expect "...and stays off the work branch" is "$(git_main ls-tree --name-only work work-42.txt)" ''
+  finish
+fi
+
+if [ "$part" = outage ]; then
+  printf '{"mode":"light","max_fix_rounds":0,"max_parallel_tickets":2,"test_command":null}\n' > "$main/.factory/config.json"
+  issue 43 44 45 46
+  once='if [ "$call" = 1 ]; then FAKE_MODE=credit; return; fi'
+  echo "$once" | before_work 43
+  echo "$once" | before_work 46
+  printf '%s\n' "$hold" | before_work 45
+
+  echo "An outage doesn't outlast its run"
+  ask queue 43; wait_until idle
+  expect "the engine runs out" is "$(ticket 43 't.state')" out_of_usage
+  ask queue 44; wait_until idle
+  expect "a later run tries the engine again" is "$(ticket 44 't.state') $(get "$runs/44/state.json" 's.steps[0].engine+" "+s.engines_out.length')" 'merged sonnet 0'
+
+  echo "Options and waits of a ticket asked for again"
+  export FACTORY_SHUTDOWN_CMD='echo fake shutdown' FACTORY_SHUTDOWN_POLL=0.2
+  ask queue 45; wait_until on 45 'running implement'
+  ask queue --explicit 43 --engine implementer=opus --shutdown --wait 43:45:src/audio.js
+  waits() { [ "$(ticket 43 't.state+" "+t.waits_on.map(w=>w.ticket+w.files.join()).join()')" = 'waiting 45src/audio.js' ]; }
+  expect "the wait is kept" wait_until waits
+  armed() { [ "$(get "$board" 'Number.isInteger(s.commands[0].shutdown_guard)')" = true ]; }
+  expect "a guard is armed for its command" wait_until armed
+  expect "...and it waits" has "$(ticket 43 't.waits_for.why')" 'src/audio.js'
+  touch "$tmp/answers/45.go"; wait_until idle
+  (cd "$main" && node "$here/../runner/shutdown-guard.js" cancel) >/dev/null
+  expect "it is merged" is "$(ticket 43 't.state')" merged
+  expect "...by the engine asked for" is "$(get "$runs/43/state.json" 's.steps.filter(x=>x.step==="implement").at(-1).engine')" opus
+
+  echo "A ticket whose worktree was removed starts from the beginning"
+  ask queue 46; wait_until idle
+  expect "it is out of usage" is "$(ticket 46 't.state')" out_of_usage
+  git_main worktree remove --force "$main/.factory/worktrees/46"; git_main branch -qD factory/46
+  ask queue 46; wait_until idle
+  expect "it is merged" is "$(ticket 46 't.state') $(git_main show work:work-46.txt)" 'merged 46'
+  finish
+fi
+
+if [ "$part" = ready ]; then
+  echo "Ready tickets that ended run again"
+  export FAKE_BOARD=1
+  settings null
+  relabel() { node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));Object.assign(s,JSON.parse(process.argv[2]));fs.writeFileSync(f,JSON.stringify(s))' "$tmp/gh/47.json" "$1"; }
+  issue_with 47 'Do the thing.' '"reject":true'
+  relabel '{"labels":["ready-for-agent"]}'
+  printf 'answer="VERDICT: FAIL\nPROBLEMS:\n- wrong"\n' > "$tmp/answers/47-reviewer.sh"
+  ask queue --ready-only 47; wait_until idle
+  expect "blocked, and its label update failed" is "$(ticket 47 't.state+" "+t.final_label')" 'blocked undefined'
+  git_main worktree remove --force "$main/.factory/worktrees/47"; git_main branch -qD factory/47
+  relabel '{"reject":false}'
+  printf 'answer="VERDICT: PASS"\n' > "$tmp/answers/47-reviewer.sh"
+  ask queue --ready-only 47; wait_until idle
+  expect "it runs again" is "$(ticket 47 't.state+" "+!!t.final_label')" 'merged true'
+  expect "...and is no longer ready" hasnt "$(get "$tmp/gh/47.json" 's.labels.join()')" ready-for-agent
+
+  calls() { grep -c '^47 implementer$' "$tmp/out/calls.txt"; }
+  before=$(calls)
+  ask queue --ready-only 47; wait_until idle
+  expect "an old list doesn't run merged work again" is "$(calls)" "$before"
+  cat > "$tmp/answers/47-implementer.sh" <<'S'
+echo revised > work-47.txt; git add work-47.txt; git commit -qm "Update (#47)"
+answer="SUMMARY: Revised.
+COMMIT: $(git rev-parse HEAD)"
+S
+  relabel '{"labels":["ready-for-agent"]}'
+  ask queue --ready-only 47; wait_until idle
+  expect "marked ready again, it does" is "$(git_main show work:work-47.txt)" revised
+  finish
+fi
+
+if [ "$part" = guard ]; then
+  export FACTORY_SHUTDOWN_CMD='echo fake shutdown' FACTORY_SHUTDOWN_POLL=0.2
+  echo "An unreadable settings file doesn't stop the scheduler from arming the guard"
+  issue 48 49
+  printf '{"mode":"light",}\n' > "$main/.factory/config.json"
+  ask queue --shutdown 48; wait_until idle
+  expect "the ticket is blocked" is "$(ticket 48 't.state')" blocked
+  expect "the guard was armed" is "$(get "$board" 'Number.isInteger(s.commands[0].shutdown_guard)')" true
+  expect "the command has its report" is "$(get "$board" '!!s.commands[0].report')" true
+  (cd "$main" && node "$here/../runner/shutdown-guard.js" cancel) >/dev/null
+
+  echo "A guard that can't start is in the report"
+  wait_cancelled() { [ "$(get "$runs/shutdown.json" 's.status')" = cancelled ]; }
+  wait_until wait_cancelled; sleep 2
+  rm -f "$runs/shutdown.json"; mkdir "$runs/shutdown.json" # so no guard can save its state
+  settings null
+  ask queue --shutdown 49; wait_until idle
+  expect "the ticket is merged" is "$(ticket 49 't.state')" merged
+  expect "the report says so" file_has "$(get "$board" 's.commands[1].report')" 'The computer will not shut down'
+  finish
+fi
 
 if [ "$part" = finish ]; then
   export FAKE_BOARD=1

@@ -10,6 +10,10 @@
 //                                          --wait says <ticket> waits for <other> to be merged because both
 //                                          change the same part of <files> (comma-separated)
 //   node scheduler.js resume               go on with what is left, such as a merge your files were in the way of
+// Queue and resume accept --mode <auto|light|full>, --engine <role>=<name> (repeatable),
+// --fallback <name>, --watch or --no-watch, --shutdown, and --usage-since <epoch seconds>.
+// Queue also accepts --ready-only <ticket> and --explicit <ticket> in place of bare ticket numbers.
+// Resume accepts --current-branch to limit recovery to the branch checked out here.
 //
 // Each writes one request file to .factory/runs/requests/, starts the scheduler if it isn't running, and
 // prints one JSON line:
@@ -17,6 +21,7 @@
 //   {"ok":false,"refused":"lock|setup","problem":"...","how_to_clear":["..."]}
 // Exit codes: 0 asked, 1 refused (a request that was written is kept, and carried out by the next scheduler),
 // 2 bad usage. A request is { "version": 1, "kind": "queue", "tickets": [12, 13], "work_branch": "...",
+// "ready_again": [13] (merged tickets that have the ready label again),
 // "waits": [{ "ticket": 13, "after": 12, "files": ["src/a.js"] }] } or { "version": 1, "kind": "resume" }.
 //
 // The scheduler is a process of its own that goes on when the session that started it closes. For each
@@ -26,8 +31,8 @@
 // tries the ticket is blocked, which leaves the work branch as it was. A ticket that is already on the board
 // is not queued twice, unless it ended as blocked or out of usage; if only its merge had failed, only that
 // is done again. When an engine runs out of usage the other runners switch on their next step (see
-// engine-usage.js). No other ticket is started until the next request; resume resets the recorded outages. It ends when
-// nothing can go on, and a new one continues from the board. Nothing is pushed.
+// engine-usage.js). No other ticket is started until the next request. Resume resets the recorded outages, and so
+// does queue when no ticket is being worked on. It ends when nothing can go on, and a new one continues from the board. Nothing is pushed.
 //
 // Writes, under .factory/runs/:
 //   status/board.json   every ticket and command; only the scheduler writes it, whole. See newBoard and queue
@@ -43,7 +48,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const locks = require('./process-lock.js');
 const engineUsage = require('./engine-usage.js');
 const { progressLabels, finishCommands } = require('./finish-command.js');
@@ -51,7 +56,7 @@ const { reportText } = require('./report.js');
 const { mergeTicket, removeWorktree, pause } = require('./merge-ticket.js');
 const { claimPort, portEnv } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, git, ghAsync, lastLines, readText, readJson, places, ignoredFolder, withoutSecrets, mainFolder,
-  idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, needsMergeReview, findBash, spawnBash } = require('./common.js');
+  idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, run, needsMergeReview, findBash, spawnBash } = require('./common.js');
 
 const VERSION = 1;
 function files(main) {
@@ -106,22 +111,60 @@ function parseWait(spec) {
 // ---------------------------------------------------------------------------------------------
 // The caller's side: write a request, and see that a scheduler runs.
 // ---------------------------------------------------------------------------------------------
-function ask(kind, tickets, parents = [], waits = []) {
+// A command that is still to get its report owns its tickets. Older commands never get one.
+const unfinished = (board, t) => !ENDED.includes(t.state) ||
+  board.commands.some(c => c.id === t.command && !c.report && !c.historical);
+
+// Which merged tickets have the ready label again. The list they were picked from can be from before their
+// command finished and took the label off, so the label is read once more.
+function readyAgain(main, tickets, board) {
+  const again = [], unread = [];
+  const merged = tickets.filter(n => board.tickets.some(t => t.ticket === n && t.state === 'merged' && t.final_label && !unfinished(board, t)));
+  if (!merged.length) return { again, unread };
+  let label;
+  try { label = loadSettings(main).ready_label; } catch { return { again, unread: merged }; }
+  const bin = process.env.FACTORY_GH_BIN || 'gh';
+  for (const n of merged) {
+    const args = ['issue', 'view', String(n), '--json', 'labels'], options = { cwd: main, timeout: 60000 };
+    const r = bin.endsWith('.js') ? run(process.execPath, [bin, ...args], options) : run(bin, args, options);
+    try {
+      if (!r.ok) throw new Error(r.err);
+      if (JSON.parse(r.out).labels.some(l => (l.name || l) === label)) again.push(n);
+    } catch { unread.push(n); }
+  }
+  return { again, unread };
+}
+
+function ask(kind, { tickets, parents, waits, options, ready, explicit, currentBranch }) {
   const refuse = (problem) => ({ ok: false, refused: 'setup', problem, how_to_clear: [] });
   const { main, problem } = mainFolder(`${kind} tickets`);
   if (problem) return refuse(problem);
   // One scheduler for a repository, so always the same folder.
   const folders = ['--absolute-git-dir', '--git-common-dir'].map((f) => path.resolve(main, git(main, 'rev-parse', f).out));
   if (folders[0] !== folders[1]) return refuse(`this is a git worktree; ${kind} tickets from the main folder`);
-  const request = { version: VERSION, kind };
+  const request = { version: VERSION, kind, options };
   if (kind === 'queue') {
     request.tickets = tickets;
     request.expanded_parents = parents;
     request.waits = waits;
+    request.ready_only = ready;
+    request.explicit = explicit;
+    request.work_branch = git(main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
+    if (!request.work_branch) return refuse('the main folder is not on a branch; switch to the work branch first');
+  }
+  if (kind === 'resume' && (currentBranch || Object.keys(options).length)) {
     request.work_branch = git(main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
     if (!request.work_branch) return refuse('the main folder is not on a branch; switch to the work branch first');
   }
   const at = files(main);
+  let unread = [];
+  if (kind === 'queue' && ready.length) {
+    let board;
+    try { board = loadBoard(at.board); } catch { board = newBoard(); } // the scheduler says what is wrong with it
+    const found = readyAgain(main, ready, board);
+    request.ready_again = found.again;
+    unread = found.unread;
+  }
   process.chdir(main);
   ignoredFolder(at.runs);
   fs.mkdirSync(at.requests, { recursive: true });
@@ -132,7 +175,9 @@ function ask(kind, tickets, parents = [], waits = []) {
   const answer = locks.holder(at.lock) === 'owner' ? { ok: true, pid: (readJson(at.lock) || {}).pid, warning: null }
     : launch(__filename, ['_run'], { folder: at.runs, what: 'scheduler', log: at.log });
   if (!answer.ok) return { ...answer, problem: `${answer.problem} (The request is kept for when a scheduler runs.)` };
-  return { ok: true, request: id, scheduler: answer.pid, board: slashes(at.board), warning: answer.warning };
+  const warning = [answer.warning, unread.length &&
+    `could not read whether ${unread.map(n => '#' + n).join(', ')} should run again, so not queued; use --explicit to run it anyway`].filter(Boolean).join(' ') || null;
+  return { ok: true, request: id, scheduler: answer.pid, board: slashes(at.board), warning };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -141,6 +186,21 @@ function ask(kind, tickets, parents = [], waits = []) {
 // scheduler: { pid, warning } while one runs. commands: { id, requested, tickets, already_on_board }.
 const newBoard = () => ({ version: VERSION, updated: null, scheduler: null, commands: [], tickets: [] });
 const ENDED = ['merged', 'blocked', 'skipped', 'out_of_usage'];
+const ROLES = ['implementer', 'fixer', 'reviewer', 'tester', 'runner'];
+const engineName = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+function validOptions(options) {
+  return object(options) && Object.keys(options).every(key => {
+    const value = options[key];
+    if (key === 'mode') return ['auto', 'light', 'full'].includes(value);
+    if (key === 'roles') return object(value) && Object.entries(value).every(([role, engine]) =>
+      ROLES.includes(role) && typeof engine === 'string' && engineName.test(engine));
+    if (key === 'fallback_engine') return typeof value === 'string' && engineName.test(value);
+    if (key === 'watch' || key === 'shutdown') return typeof value === 'boolean';
+    if (key === 'usage_since') return Number.isSafeInteger(value) && value > 0;
+    return false;
+  });
+}
 
 function loadBoard(file) {
   if (!fs.existsSync(file)) return newBoard();
@@ -190,6 +250,12 @@ class Scheduler {
 
   activeEntries() {
     return this.board.tickets.filter((t) => t.state === 'running' || (t.state === 'merging' && !t.merge_pending));
+  }
+
+  watches(entry) {
+    const c = this.board.commands.find(c => c.id === entry.command);
+    if (typeof c?.options?.watch === 'boolean') return c.options.watch;
+    try { return loadSettings(this.main).watch === true; } catch { return false; }
   }
 
   isWaiting(entry) {
@@ -259,6 +325,8 @@ class Scheduler {
     }
     if (unmet.length) return { tickets, files: [], why: unmet.join('; ') };
     if (this.outOfUsage) return { tickets: [this.outOfUsage], files: [], why: 'an engine is out of usage; resume once it has usage again' };
+    const watched = this.watches(entry) && this.activeEntries().find(t => t.watching ?? this.watches(t));
+    if (watched) return { tickets: [watched.ticket], files: [], why: 'waiting for the live view of #' + watched.ticket };
     const active = this.activeEntries().map((t) => t.ticket);
     const max = this.maxParallelTickets;
     if (active.length >= max) {
@@ -305,30 +373,53 @@ class Scheduler {
   // Returns what is wrong with the request, if anything.
   carryOut(id, request) {
     if (request.version !== VERSION) return `its version is ${request.version}, not ${VERSION}`;
+    const { options = {} } = request;
+    if (!validOptions(options)) return 'invalid command options';
     if (request.kind === 'resume') {
       this.log('resume');
       engineUsage.clearOut(this.main);
-      for (const t of this.board.tickets.filter((one) => one.state === 'out_of_usage')) this.mergeAgain(t);
+      const pending = this.board.tickets.filter(t => !['merged', 'blocked', 'skipped'].includes(t.state) &&
+        (!request.work_branch || !t.work_branch || t.work_branch === request.work_branch));
+      this.addOptions(pending, options);
+      for (const t of pending.filter(t => t.state === 'out_of_usage')) this.retryUsage(t);
     }
     else if (request.kind === 'queue') {
       const { tickets, waits = [] } = request;
       if (!Array.isArray(tickets) || !tickets.length || !tickets.every((n) => Number.isSafeInteger(n) && n > 0)) return 'its tickets are not a list of numbers';
       if (request.work_branch != null && typeof request.work_branch !== 'string') return 'invalid work branch';
       const parents = request.expanded_parents || [];
+      const ready = request.ready_only || [];
+      const explicit = request.explicit || [];
+      const again = request.ready_again || [];
+      if (!Array.isArray(ready) || !ready.every(n => tickets.includes(n))) return 'invalid ready-only tickets';
+      if (!Array.isArray(again) || !again.every(n => ready.includes(n))) return 'invalid tickets that are ready again';
+      if (!Array.isArray(explicit) || !explicit.every(n => tickets.includes(n))) return 'invalid explicit tickets';
       if (!Array.isArray(parents) || !parents.every(n => Number.isSafeInteger(n) && n > 0)) return 'invalid expanded parents';
       const waitsOk = Array.isArray(waits) && waits.every((w) => w && Number.isSafeInteger(w.ticket) && w.ticket > 0 &&
         Number.isSafeInteger(w.after) && w.after > 0 && w.ticket !== w.after && (w.files === undefined ||
         (Array.isArray(w.files) && w.files.every((f) => typeof f === 'string' && f.trim()))));
       if (!waitsOk) return 'invalid waits';
-      for (const w of waits) {
+      // Preflight can race a previous command. A ready-list selection belongs to that command
+      // until it has its report, even if the ticket itself has stopped.
+      const selected = tickets.filter(n => !ready.includes(n) ||
+        !this.board.tickets.some(t => t.ticket === n && unfinished(this.board, t)));
+      const rerun = this.board.tickets.filter(t => (explicit.includes(t.ticket) || again.includes(t.ticket)) && t.state === 'merged' &&
+        t.work_branch === request.work_branch && !t.worktree &&
+        this.board.commands.some(c => c.id === t.command && c.report)).map(t => t.ticket);
+      const selectedWaits = waits.filter(w => selected.includes(w.ticket) || !ready.includes(w.ticket));
+      for (const w of selectedWaits) {
         const target = this.board.tickets.find(t => t.ticket === w.ticket);
-        const queueable = tickets.includes(w.ticket) && (!target || ['blocked', 'out_of_usage'].includes(target.state));
+        const queueable = tickets.includes(w.ticket) && (!target || rerun.includes(w.ticket) || ['blocked', 'out_of_usage'].includes(target.state));
         if (target?.state !== 'waiting' && !target?.merge_pending && !queueable) {
           return `cannot add a wait to #${w.ticket}: it is not queued or awaiting a merge retry`;
         }
       }
-      this.queue(id, [...new Set(tickets)], request.work_branch || null, parents,
-        waits.map((w) => ({ ticket: w.ticket, after: w.after, files: [...(w.files || [])] })));
+      // An outage of an earlier run may be over. One that a runner has just met still counts.
+      if (!this.activeEntries().length) engineUsage.clearOut(this.main);
+      this.queue(id, [...new Set(selected)], request.work_branch || null, {
+        parents, options, rerun, waits: selectedWaits.map(w => ({ ...w, files: [...(w.files || [])] })),
+        skipped: tickets.filter(n => !selected.includes(n))
+      });
     } else return `its kind is ${request.kind}`;
     this.held.clear();
     this.outOfUsage = null;
@@ -340,18 +431,27 @@ class Scheduler {
     this.save();
     return null;
   }
-  queue(id, tickets, workBranch, parents, waits = []) {
+  // Options given when asking again for these tickets go to the commands they belong to.
+  addOptions(tickets, options) {
+    for (const c of this.board.commands.filter(c => tickets.some(t => t.command === c.id))) {
+      const previous = c.options || {};
+      c.options = { ...previous, ...options, roles: { ...previous.roles, ...options.roles } };
+      if (options.shutdown) { delete c.shutdown_guard; delete c.shutdown_error; }
+    }
+  }
+  queue(id, tickets, workBranch, { parents, waits, options, skipped, rerun }) {
     const { board } = this;
     if (board.commands.some((c) => c.id === id)) return; // carried out just before a scheduler was ended
-    const there = (n) => board.tickets.some((t) => t.ticket === n && !['blocked', 'out_of_usage'].includes(t.state));
+    const there = (n) => !rerun.includes(n) && board.tickets.some((t) => t.ticket === n && !['blocked', 'out_of_usage'].includes(t.state));
     const fresh = tickets.filter((n) => !there(n)), now = new Date().toISOString();
     const before = board.tickets.filter((t) => fresh.includes(t.ticket));
     // Retrying an unfinished ticket continues its original command. Only one command should
     // run Docs and comment on this result, even when the retry came from queue instead of resume.
     const resumed = before.filter(t => t.state === 'out_of_usage');
     const owned = fresh.filter(n => !resumed.some(t => t.ticket === n));
-    board.commands.push({ id, requested: now, tickets: owned, expanded_parents: parents,
-      already_on_board: tickets.filter(n => !owned.includes(n)) });
+    this.addOptions(resumed, options);
+    board.commands.push({ id, requested: now, tickets: owned, expanded_parents: parents, options,
+      already_on_board: [...skipped, ...tickets.filter(n => !owned.includes(n))] });
     for (const t of before.filter(t => t.state === 'blocked')) {
       const previous = board.commands.find(c => c.id === t.command);
       if (previous && !previous.report) {
@@ -359,24 +459,33 @@ class Scheduler {
       }
     }
     const waitsOf = (n) => waits.filter((w) => w.ticket === n).map((w) => ({ ticket: w.after, files: [...w.files] }));
+    const addWaits = (entry) => {
+      const merged = [...(entry.waits_on || [])];
+      for (const w of waitsOf(entry.ticket)) {
+        const at = merged.findIndex((x) => x.ticket === w.ticket);
+        if (at < 0) merged.push(w);
+        else merged[at] = { ticket: w.ticket, files: [...new Set([...(merged[at].files || []), ...w.files])] };
+      }
+      entry.waits_on = merged;
+    };
     // A ticket already waiting can be told to wait for another as well.
     for (const n of new Set(waits.map((w) => w.ticket))) {
       const waiting = board.tickets.find((t) => t.ticket === n && (t.state === 'waiting' || t.merge_pending) && !fresh.includes(n));
-      if (!waiting) continue;
-      const merged = [...(waiting.waits_on || [])];
-      for (const w of waitsOf(n)) {
-        const at = merged.findIndex((x) => x.ticket === w.ticket);
-        if (at < 0) merged.push(w);
-        else merged[at] = { ticket: w.ticket, files: [...new Set([...merged[at].files, ...w.files])] };
-      }
-      waiting.waits_on = merged;
+      if (waiting) addWaits(waiting);
     }
     board.tickets = board.tickets.filter((t) => !fresh.includes(t.ticket));
     for (const ticket of fresh) {
       const at = places(this.main, ticket);
       const previous = resumed.find(t => t.ticket === ticket);
       const old = before.find(t => t.ticket === ticket);
-      board.tickets.push({ ticket, title: '', command: previous?.command || id, state: 'waiting', step: null,
+      if (previous) {
+        this.retryUsage(previous);
+        addWaits(previous);
+        board.tickets.push(previous);
+        continue;
+      }
+      board.tickets.push({ ticket, title: '', command: id, state: 'waiting', step: null,
+        ...(rerun.includes(ticket) ? { rerun: true } : {}),
         waits_for: null, // { tickets, files, why }: what it waits for, and files of the user's that are in the way
         waits_on: [...(old?.waits_on || []), ...waitsOf(ticket)], blocked_by: [],
         reason: null, problems: [], how_to_clear: [], // of a ticket that ended without being merged
@@ -386,6 +495,19 @@ class Scheduler {
       if (old) this.mergeAgain(board.tickets.at(-1), old.state === 'blocked');
     }
     this.log(`queued ${tickets.map((n) => `#${n}`).join(', ')} as ${id}${fresh.length < tickets.length ? `; already on the board: ${tickets.filter(there).filter((n) => !fresh.includes(n)).map((n) => `#${n}`).join(', ')}` : ''}`);
+  }
+
+  retryUsage(entry) {
+    this.mergeAgain(entry);
+    if (entry.state === 'out_of_usage') {
+      Object.assign(entry, { state: 'waiting', finished: null, reason: null, problems: [], how_to_clear: [], resume_runner: true });
+      delete entry.watching;
+      if (!fs.existsSync(path.join(places(this.main, entry.ticket).worktree, '.git'))) {
+        // The user removed what it had, so it starts from the beginning.
+        delete entry.resume_runner;
+        Object.assign(entry, { step: null, started: null, commit: null, worktree: null, report: null });
+      }
+    }
   }
 
   // A ticket that was finished, and only couldn't be merged, goes back to its merge. fresh: it was
@@ -404,12 +526,14 @@ class Scheduler {
     for (let idle = 0; ;) {
       await finishCommands(this);
       this.takeRequests();
+      const arming = this.armShutdown();
       const seen = this.requestVersion;
       await this.refreshBlockers();
       this.adoptTasks();
       this.launchWaiting();
       this.save();
-      const pending = [...this.tasks.values(), ...this.completing.values(), ...this.progressUpdates.values()];
+      const pending = [...this.tasks.values(), ...this.completing.values(), ...this.progressUpdates.values(),
+        ...(arming ? [arming] : [])];
       if (this.tasks.size || pending.length) {
         idle = 0;
         await Promise.race([...pending, pause(250)]);
@@ -429,12 +553,83 @@ class Scheduler {
     }
     this.board.scheduler = null;
     this.save();
+    this.finishShutdown();
+  }
+
+  shutdownGuard(command, ...args) {
+    const result = run(process.execPath, [path.join(__dirname, 'shutdown-guard.js'), command,
+      '--runs', this.at.runs, ...args], { cwd: this.main, timeout: 15000 });
+    if (!result.ok) this.log('shutdown guard: ' + (result.out || result.err));
+    try { return result.ok ? JSON.parse(result.out) : null; } catch { return null; }
+  }
+
+  // Starting a guard can take PowerShell 60s, and the guard 10s more, so the tickets go on meanwhile.
+  armGuard(idle) {
+    return new Promise((resolve) => {
+      execFile(process.execPath, [path.join(__dirname, 'shutdown-guard.js'), 'arm', '--runs', this.at.runs, '--idle', idle + 'm'],
+        { cwd: this.main, timeout: 90000, windowsHide: true }, (error, out, err) => {
+          let answer = null;
+          try { answer = JSON.parse(out); } catch { /* below */ }
+          if (!error && answer?.ok) return resolve({ pid: answer.pid });
+          const problem = answer?.problem || lastLines(err, 2) || (error?.killed ? 'it did not start in time' : error?.message) || 'no usable answer';
+          this.log('shutdown guard: ' + problem);
+          resolve({ problem });
+        });
+    });
+  }
+
+  // Starts a guard for the commands that ask for one. The promise while that goes on, else null.
+  armShutdown() {
+    if (this.arming) return this.arming;
+    const pending = this.board.commands.filter(c => c.options?.shutdown && !c.shutdown_guard && !c.report && !c.historical && c.tickets.length);
+    if (!pending.length) return null;
+    this.arming = this.arm(pending).finally(() => { this.arming = null; });
+    return this.arming;
+  }
+
+  async arm(pending) {
+    let settings;
+    try { settings = loadSettings(this.main); } catch (e) {
+      this.log('shutdown guard: using the default idle time: ' + e.message);
+      settings = readJson(path.join(__dirname, '..', 'defaults.json')) || {};
+    }
+    const idle = Math.max(Number(settings.shutdown_idle_minutes) || 90,
+      ...Object.values(settings.timeout_minutes || {}).map(value => (Number(value) || 0) + 30));
+    let guard;
+    for (let tries = 0; tries < 2 && !guard?.pid; tries++) {
+      guard = await this.armGuard(idle);
+      if (guard.pid) break;
+      // It may have started after all, just too late to be seen.
+      const now = this.shutdownGuard('status');
+      if (now?.running && now.status === 'armed') guard = { pid: now.pid };
+    }
+    if (!guard.pid) this.shutdownGuard('cancel'); // so that one that still starts ends at once
+    for (const c of pending) {
+      c.shutdown_guard = guard.pid || 'failed';
+      if (!guard.pid) c.shutdown_error = 'The computer will not shut down: the shutdown guard could not be started (' + guard.problem + ')';
+    }
+    // All pending shutdown commands use the same guard, including after a later queue request.
+    if (guard?.pid) for (const c of this.board.commands) {
+      if (c.options?.shutdown && !c.report && Number.isInteger(c.shutdown_guard)) c.shutdown_guard = guard.pid;
+    }
+    this.save();
+  }
+
+  finishShutdown() {
+    if (requestsIn(this.at.requests).length || this.activeEntries().length) return;
+    const requested = this.board.commands.filter(c => c.options?.shutdown && c.report && Number.isInteger(c.shutdown_guard));
+    if (!requested.length) return;
+    const guard = this.shutdownGuard('status');
+    if (guard?.running && guard.status === 'armed' && requested.some(c => c.shutdown_guard === guard.pid)) {
+      this.shutdownGuard('now', '--armed-pid', String(guard.pid), '--reason', 'the factory command finished');
+    }
   }
 
   startTask(entry, base = null) {
     if (this.tasks.has(entry.ticket)) return;
     if (entry.merge_pending) {
       delete entry.merge_pending;
+      entry.watching = this.watches(entry);
       entry.waits_for = null;
       this.save();
     }
@@ -589,13 +784,18 @@ class Scheduler {
     const at = places(this.main, entry.ticket);
     const state = () => { const s = readJson(at.state); return s && entry.started && s.started >= entry.started ? s : null; }; // not an earlier run's
     // A scheduler that was ended may have left its runner at work, or finished.
-    if (!state() && !(entry.started && locks.holder(at.lock))) {
-      Object.assign(entry, { state: 'running', step: 'start', waits_for: null, started: new Date().toISOString() });
+    const saved = state();
+    const resume = entry.resume_runner && saved?.status === 'out_of_usage';
+    if ((!saved || resume) && !(entry.started && locks.holder(at.lock))) {
+      Object.assign(entry, { state: 'running', step: 'start', waits_for: null,
+        watching: this.watches(entry), started: resume ? entry.started : new Date().toISOString() });
       this.save();
       this.log(`starting a runner for #${entry.ticket}`);
       await this.runner('start', entry.ticket, ...(entry.work_branch ? ['--branch', entry.work_branch] : []),
-        ...(base ? ['--base', base] : []));
+        ...(base ? ['--base', base] : []), ...(entry.command ? ['--command', entry.command] : []),
+        ...(resume ? ['--resume-run'] : []), ...(entry.rerun ? ['--rerun'] : []), ...(entry.watching ? ['--watch'] : []));
     }
+    delete entry.resume_runner;
     await this.untilFree(at, () => {
       const s = state();
       if (s) Object.assign(entry, { title: s.title, step: s.step, work_branch: s.work_branch, commit: s.commit, worktree: s.worktree });
@@ -736,7 +936,9 @@ class Scheduler {
   // failures in that step. Resolves to the runner's `merge` record, whose status is clean or fixed, or throws
   // when the ticket is blocked or the engine ran out of usage.
   async mergeFix(entry, at, kind, step, work, fresh = false) {
-    await this.runner('merge-fix', at.ticket, kind, ...(step ? [step] : []), work, ...(fresh ? ['--fresh'] : []));
+    await this.runner('merge-fix', at.ticket, kind, ...(step ? [step] : []), work,
+      ...(fresh ? ['--fresh'] : []), ...(entry.command ? ['--command', entry.command] : []),
+      ...(entry.watching ? ['--watch'] : []));
     if (fresh) { delete entry.fresh_tries; this.save(); }
     await this.untilFree(at, () => {
       const s = readJson(at.state);
@@ -806,11 +1008,37 @@ async function schedule(main, answer, warning) {
 
 // ---------------------------------------------------------------------------------------------
 const [command, ...given] = process.argv.slice(2);
-const parents = [], waits = [], numbers = [];
-let bad = false;
+const parents = [], waits = [], numbers = [], ready = [], explicit = [];
+const options = {};
+let bad = false, currentBranch = false;
 for (let i = 0; i < given.length && !bad;) {
   const arg = given[i];
-  if (command === 'queue' && arg === '--parent') {
+  if (command === 'resume' && arg === '--current-branch') {
+    currentBranch = true;
+    i++;
+  } else if (['queue', 'resume'].includes(command) && ['--watch', '--no-watch', '--shutdown'].includes(arg)) {
+    if (arg === '--shutdown') options.shutdown = true;
+    else options.watch = arg === '--watch';
+    i++;
+  } else if (['queue', 'resume'].includes(command) && ['--mode', '--engine', '--fallback', '--usage-since'].includes(arg)) {
+    const value = given[i + 1];
+    if (!value) { bad = true; break; }
+    if (arg === '--mode') options.mode = value;
+    if (arg === '--fallback') options.fallback_engine = value;
+    if (arg === '--usage-since') options.usage_since = Number(value);
+    if (arg === '--engine') {
+      const parts = value.split('=');
+      if (parts.length !== 2 || !ROLES.includes(parts[0])) { bad = true; break; }
+      (options.roles ||= {})[parts[0]] = parts[1];
+    }
+    i += 2;
+  } else if (command === 'queue' && ['--ready-only', '--explicit'].includes(arg)) {
+    const n = Number(given[i + 1]);
+    if (!Number.isSafeInteger(n) || n < 1) { bad = true; break; }
+    (arg === '--ready-only' ? ready : explicit).push(n);
+    numbers.push(n);
+    i += 2;
+  } else if (command === 'queue' && arg === '--parent') {
     const value = given[i + 1];
     if (!value || !/^#?[1-9]\d*$/.test(value)) { bad = true; break; }
     parents.push(Number(value.replace('#', '')));
@@ -825,10 +1053,10 @@ for (let i = 0; i < given.length && !bad;) {
     i++;
   } else { bad = true; break; }
 }
-if (command === 'queue' && !bad && numbers.length) {
-  printAnswer(ask('queue', [...new Set(numbers)], parents, waits), 'Not queued');
-} else if (command === 'resume' && !given.length) {
-  printAnswer(ask('resume'), 'Not resumed');
+if (command === 'queue' && !bad && numbers.length && validOptions(options)) {
+  printAnswer(ask('queue', { tickets: [...new Set(numbers)], parents, waits, options, ready, explicit }), 'Not queued');
+} else if (command === 'resume' && !bad && validOptions(options)) {
+  printAnswer(ask('resume', { options, currentBranch }), 'Not resumed');
 } else if (command === '_run' && given.length === 1) {
   delete process.env.FACTORY_WATCH;
   const answer = answerer(given[0]), main = process.cwd();

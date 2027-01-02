@@ -26,9 +26,8 @@ checks only a person can do.
                  └────────────────────────────────────────────────────────────────┘
 ```
 
-- **The orchestrator is your Claude Code session.** It never writes the project's code. It starts each
-  step with `runner/run-step.sh`, reads a one-line JSON summary, moves the issue's labels, and keeps
-  `.factory/runs/state.json` so a run that stops can resume.
+- **Your Claude Code session runs preflight and queues the tickets.** The detached scheduler starts
+  workers, merges passing tickets, updates GitHub, and writes the combined report while you keep working.
 - **Every step is a fresh headless `claude -p` run** with its own role prompt (`roles/`), the project's
   `.factory/project.md`, its own permissions, a turn limit, and a wall-clock timeout.
 - **Review and test run in parallel.** Review only reads the committed diff and test runs the program,
@@ -90,32 +89,26 @@ writes; run output goes to `.factory/runs/`, which is git-ignored.
 /factory:run queue shutdown      turn the computer off when the run ends or gets stuck
 ```
 
-**Shutdown.** With `shutdown`, the computer turns off two minutes after the run ends, whether it
-finished or stopped (out of usage, say), with the final report also saved to `.factory/runs/report.md`.
-A watchdog (`runner/shutdown-guard.js`, needs node) runs as its own process from the start of the run.
-If nothing under `.factory/runs/` changes for `shutdown_idle_minutes` (default 90), it decides the run
-is stuck and shuts down by itself. That covers a hung step, a prompt nobody answers, or the
-orchestrating session running out of usage. Say "cancel shutdown" to stop it, or run
-`node <plugin>/runner/shutdown-guard.js cancel` from the project. On Windows, `shutdown /a` also stops
-a shutdown that is counting down. On Linux it uses `systemctl poweroff`, which must work without sudo
-for your user.
+The command checks the project, confirms any uncommitted changes, and queues eligible tickets.
+It makes tickets with clearly overlapping file changes wait. `queue` skips issues already on the
+board awaiting their final label. Mode, engine, fallback and watch overrides belong to the command.
 
-The run asks at most two things at the start (uncommitted changes; resume or start fresh), then runs
-unattended. Every worker writes short progress notes as it goes: one line each, such as
-`The first Call is made at Shift start, so I'll plan it during Prep.` The live view shows those notes
-with their times, a count of the tools used between them, and a short final answer.
+The next Claude Code reply after a command finishes ends with a single line such as
+`#412 finished, 2 checks for you`. A later session can deliver it if the original session closed.
+Ask for the combined report to see the checks, or run
+`node <plugin>/runner/session.js report [command-id]`.
+If an upgrade finds an unfinished run in `.factory/runs/state.json`, Factory reports where it was saved.
 
-- **In [herdr](https://herdr.dev)** (Claude Code running in a pane of the herdr app or of standalone herdr) the view is on
-  by default. The steps show in a `factory · <repo>` space, opened in the background, as one grid: implement
-  and fix steps on the left, review top right, test bottom right. Every ticket reuses the same three
-  panes, each step under a `#<n> <step>` header, so you see all of a run's agents at once.
-  In the herdr app the panes show only the steps (no shell prompt), and the orchestrator moves into
-  that space on the first step, left of the steps, and the space is shown, so the whole run is on one
-  screen (implement top right, review and test below it). Set `FACTORY_HERDR_MOVE=0` to keep the
-  orchestrator where you started it.
-- **Elsewhere**, set `watch` to `true` (or add `watch` to the run's arguments). In the Claude Code
-  desktop app the view opens as a tab of the Terminal panel; otherwise the runner opens a terminal
-  window (a tab of one "factory" window in Windows Terminal).
+**Shutdown.** With `shutdown`, the scheduler requests shutdown after writing the report and letting
+other active work finish. A watchdog can also shut down if the run stops progressing. The idle
+threshold is the larger of `shutdown_idle_minutes` and the longest step timeout plus 30 minutes.
+There is a two-minute grace period. Run `node <plugin>/runner/shutdown-guard.js cancel` from the
+project to cancel it. If the watchdog can't be started, the report says so. On Windows, `shutdown /a` also stops a shutdown that is counting down.
+On Linux, `systemctl poweroff` needs to work for your user.
+
+**Live view.** Workers run headless by default. Set `watch` to `true` or add `watch` to a command to
+watch one ticket at a time. The view shows progress notes and step results in [herdr](https://herdr.dev)
+or in a terminal window. In herdr it reuses the implement, review and test panes.
 
 You can also watch any step yourself with `bash <plugin>/runner/watch-step.sh <ticket> <step>` from
 the project, or see everything it did (thinking, each tool call and result) with
@@ -197,9 +190,9 @@ Settings merge from `defaults.json` (built in), `~/.claude/factory/config.json` 
 | `max_fix_rounds` | `2` | Fix rounds before a ticket is blocked. |
 | `mode` | `auto` | Which tickets get the test step. `auto` decides per ticket from its WHAT TO TEST list: tickets about values, rules and state are tested, tickets about looks, feel and sound aren't (label an issue `factory:test` or `factory:no-test` to force it). `full` tests every ticket, `light` none. Untested tickets are still reviewed, and you play-test them from one list at the end of the run. `/factory:run ... auto`, `light` or `full` overrides it for one run. |
 | `review_and_test` | `parallel` | Or `sequential`: test only after review passes. |
-| `on_blocked` | `revert` | Or `keep`: leave a blocked ticket's commits on the branch. |
+| `on_blocked` | Deprecated | Ignored. A blocked ticket keeps its worktree and branch. |
 | `close_done` | `false` | Close a ticket labelled `factory:done`, with a comment naming the commit, and close an expanded parent once none of its sub-issues are open. `factory:needs-human` tickets stay open. |
-| `watch` | `"auto"` | Open a live view per step that shows the worker's one-line progress notes, a count of the tools it used, and a short final answer. `auto`: on when Claude Code runs inside [herdr](https://herdr.dev), where the steps show in one herdr grid with a pane per role; off elsewhere. `true`: also a Terminal-panel tab in the Claude Code app, else a terminal window. Needs node. |
+| `watch` | `false` | Open live views for one ticket at a time. The old `"auto"` value is treated as off. |
 | `shutdown_idle_minutes` | `90` | With the `shutdown` run option: how long `.factory/runs/` may go unchanged before the run counts as stuck and the computer shuts down. Keep it above your longest `timeout_minutes`. |
 | `usage_report` | `true` | Snapshot your Claude plan's 5-hour and weekly usage at the start and end of a run (one tiny Haiku call each) and report how much the run used, counting window resets. Steps on your plan add samples along the way. |
 | `rate_limit_retries`, `rate_limit_wait_seconds` | `2`, `60` | Retries on a rate limit before falling back. |
@@ -295,7 +288,7 @@ node <plugin>/runner/scheduler.js queue --wait 413:412:src/audio.js 412 413
 
 This queues the tickets, as one command, for the branch you are on, and returns. A scheduler in the background
 runs them as above, up to `max_parallel_tickets` at once, each in its own worktree, and merges each one that
-passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
+passes into that branch, one merge at a time. `/factory:run` uses this scheduler after preflight.
 
 - **Order**: a ticket starts only when the scheduler can verify that every ticket its **Blocked by** section
   (or GitHub blocking link) names has merged into its target branch. For a closed issue outside the board,
@@ -321,7 +314,7 @@ passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
   a review of any pending resolution before the runner makes further changes.
 - **Out of usage**: when one runner finds an engine out of usage it is recorded for the project, and the
   other runners switch to their `fallback` on their next step. With no `fallback` left the ticket ends as
-  `out_of_usage` and waits for the next request. Run `scheduler.js resume` to let runners try the engines again.
+  `out_of_usage` and waits for the next request. Run `scheduler.js resume` to let runners try the engines again. A `queue` request does that too when no ticket is being worked on.
 - **Your uncommitted files** are never touched. If they are in the way of a merge, the board names them.
   Commit or move them, then run `scheduler.js resume`.
 - **The board**, `.factory/runs/status/board.json`, lists every ticket with its command, state (`waiting`,
@@ -346,8 +339,8 @@ passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
 
 ```
 .factory/runs/
-  state.json                     run progress; lets a run resume
-  <ticket>/<step>.task.md        what the orchestrator asked
+  state.json                     legacy state from older versions, if present
+  <ticket>/<step>.task.md        what the runner asked
   <ticket>/<step>.prompt.md      the full prompt sent (role + project + task)
   <ticket>/<step>.jsonl          live event stream
   <ticket>/<step>.stderr.txt     claude's stderr
@@ -362,10 +355,11 @@ passes into that branch, one merge at a time. `/factory:run` doesn't use it yet.
   status/board.json              scheduler: every ticket and command
   requests/                      scheduler: what it was asked and hasn't done yet
   ports.json                     each live worktree's FACTORY_PORT
-  engines-out/                  shared engine outages, reset by scheduler resume
+  engines-out/                  shared engine outages, reset by scheduler resume, or queue when idle
   <ticket>/worktree-setup.*      worktree_setup's output and summary, when one is set
   scheduler.lock, scheduler.log  scheduler: its process id and start time while it runs, and what it did
-  report.md                      with shutdown: the final report
+  commands/<command>/report.md  combined report
+  notices/                      acknowledgements of completion lines shown in replies
   shutdown.json, shutdown.log    with shutdown: the watchdog's state, and what it did and why
 ```
 

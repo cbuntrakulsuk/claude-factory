@@ -72,6 +72,7 @@ case "${1-}" in
         [ "$name" = CLAUDE_CONFIG_DIR ] || unset "$name"
       done < <( { compgen -e 2>/dev/null || env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'; } |
                 grep -E '^(CLAUDE|ANTHROPIC)|^USE_(LOCAL|STAGING)_OAUTH$')
+      export FACTORY_WORKER=1 # session.js: this isn't the user's session, so it must not take their notices
       exec "$claude_bin" -p "Reply with just: ok" --output-format stream-json --verbose \
         --max-turns 1 --model haiku --tools "" < /dev/null > "$probe" 2>/dev/null
     )

@@ -119,6 +119,7 @@ async function finishCommands(s) {
   try {
     for (const c of s.board.commands) {
       if (c.historical || s.completing.has(c) || c.report || !c.tickets.length) continue;
+      if (c.options?.shutdown && !c.shutdown_guard) continue; // its report says whether the guard could be started
       if (!/^[a-zA-Z0-9_-]+$/.test(c.id)) { s.log('Invalid command id, skipping completion'); continue; }
       const tickets = c.tickets.map(n => c.archived?.[n]?.t || s.board.tickets.find(t => t.ticket === n && t.command === c.id));
       if (!tickets.every(t => ['merged', 'blocked', 'skipped'].includes(t?.state))) continue;
@@ -127,7 +128,7 @@ async function finishCommands(s) {
         return { t, state: state && t.started && state.started >= t.started ? state : {} };
       });
       let settings;
-      try { settings = loadSettings(s.main); } catch (e) { c.settings_error = e.message; settings = {}; }
+      try { settings = loadSettings(s.main, c.options); } catch (e) { c.settings_error = e.message; settings = {}; }
       if (!c.docs) {
         try { c.docs = await docs(s, c, rows, settings); }
         catch (e) { c.docs = 'Failed: ' + e.message; }
@@ -145,8 +146,10 @@ async function complete(s, c, rows, settings) {
   await finalize(s, c, rows, settings);
   const file = path.join(s.at.runs, 'commands', c.id, 'report.md');
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  writeWhole(file, withoutSecrets(await report(s, c, rows, settings)));
+  const { text, manualChecks } = await report(s, c, rows, settings);
+  writeWhole(file, withoutSecrets(text));
   c.report = slashes(file);
+  c.manual_checks = manualChecks;
   c.finished = new Date().toISOString();
   delete c.archived;
   s.save();

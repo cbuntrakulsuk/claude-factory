@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Asking again for a ticket that ran out of usage keeps the new options and waits, and starts it from the
+  beginning if its worktree was removed. A resumed fix that changes nothing is followed by another fix
+  round, or blocks the ticket, instead of a review of no changes. Ready tickets that ended can run again.
 - The scheduler runs queued tickets side by side, up to `max_parallel_tickets` (default 2; set it to 1
   to run one after another). Tickets started together share the same starting commit, so they don't see
   each other's changes, and merges still happen one at a time. A ticket waits until every ticket its

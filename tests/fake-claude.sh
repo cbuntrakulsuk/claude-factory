@@ -7,7 +7,7 @@ if [ "${1-}" = --version ]; then echo "9.9.9 (Fake Claude)"; exit 0; fi
 out=${FAKE_OUT:?FAKE_OUT not set}
 if [ -n "${FAKE_ANSWERS-}" ]; then out="$out/step-$$"; mkdir -p "$out"; fi # steps run side by side
 printf '%s\n' "$@" > "$out/args.txt"
-env | grep -E '^(ANTHROPIC|CLAUDE|USE_)' | sort > "$out/env.txt"
+env | grep -E '^(ANTHROPIC|CLAUDE|USE_|FACTORY_WORKER=)' | sort > "$out/env.txt"
 cat > "$out/stdin.txt"
 
 # FAKE_ANSWERS: a folder with an answer per step, for the ticket runner's tests. <ticket>-<role>.sh, or else

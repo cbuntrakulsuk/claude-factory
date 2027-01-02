@@ -67,6 +67,7 @@
 # FACTORY_CLAUDE_BIN overrides the claude command (used by the tests). FACTORY_WATCH=1 acts like --watch.
 
 set -uo pipefail
+export FACTORY_WORKER=1
 
 die() { printf 'run-step: %s\n' "$*" >&2; exit 2; }
 need_arg() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }

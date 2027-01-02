@@ -78,14 +78,14 @@ async function docs(s, c, rows, settings) {
     await s.untilFree(at, () => {});
     if (!fs.existsSync(at.state)) {
       if (leftovers(at).length) throw new Error('Uncommitted changes on ' + at.branch);
-      writeWhole(at.state, JSON.stringify({ ticket: at.ticket, title: 'Docs', status: 'done', work_branch: workBranch,
+      writeWhole(at.state, JSON.stringify({ ticket: at.ticket, command: c.id, title: 'Docs', status: 'done', work_branch: workBranch,
         branch: at.branch, base: c.docs_base, level: 'simple', merge_tries: 0, port, steps: [], tried: [], notes: [],
         what_to_test: [], suggestions: [], problems: [], engines_out: [] }));
     } else {
       const saved = readJson(at.state);
       if (saved && !saved.port) { saved.port = port; writeWhole(at.state, JSON.stringify(saved)); }
     }
-    const entry = { ticket: at.ticket, work_branch: workBranch };
+    const entry = { ticket: at.ticket, command: c.id, work_branch: workBranch };
     const mergedDocs = await s.mergeBranch(entry, at, readJson(at.state), state.problems, settings.test_command);
     c.docs_commit = mergedDocs.commit;
     if (mergedDocs.old_failures.length) state.problems.push('Docs suite had existing failures: ' + mergedDocs.old_failures.join(', '));
@@ -103,7 +103,7 @@ async function usage(s, c) {
   try {
     findBash();
     const child = spawnBash([slashes(path.join(__dirname, 'plan-usage.sh')), 'report', '--since',
-      String(Math.floor(Date.parse(c.requested) / 1000))], { cwd: s.main, stdio: ['ignore', 'pipe', 'ignore'] });
+      String(c.options?.usage_since || Math.floor(Date.parse(c.requested) / 1000))], { cwd: s.main, stdio: ['ignore', 'pipe', 'ignore'] });
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; });
     await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
@@ -115,7 +115,8 @@ async function usage(s, c) {
 async function report(s, c, rows, settings) {
   const lines = ['# Command ' + c.id, ''];
   const checks = new Map(), play = [], candidates = [], engines = new Set(), totals = new Map();
-  const problems = [c.settings_error, ...(c.docs_problems || []), ...(c.github_errors || [])].filter(Boolean);
+  let manualChecks = 0;
+  const problems = [c.settings_error, c.shutdown_error, ...(c.docs_problems || []), ...(c.github_errors || [])].filter(Boolean);
   function count(step, level) {
     engines.add(step.engine);
     for (const key of ['Total', step.role || step.step, level].filter(Boolean)) {
@@ -137,13 +138,17 @@ async function report(s, c, rows, settings) {
     for (const note of [...(state.notes || []).filter(l => /consolidate:/i.test(l)), ...(state.suggestions || [])]) candidates.push(n + ' ' + note);
     if (t.state !== 'merged') continue;
     for (const check of state.needs_human || []) {
+      manualChecks++;
       const match = /^\[([^\]]+)\]\s*(.*)$/.exec(check);
       const who = match?.[1] || 'Unassigned';
       if (!checks.has(who)) checks.set(who, []);
       checks.get(who).push(n + ' ' + (match ? match[2] : check));
     }
-    if (!state.tested) play.push(title + ' — reviewed but not play-tested\n' +
-      ((state.what_to_test || []).map((test, i) => '  ' + (i + 1) + '. ' + test).join('\n') || '  No steps supplied.'));
+    if (!state.tested) {
+      manualChecks += state.what_to_test?.length || 0;
+      play.push(title + ' — reviewed but not play-tested\n' +
+        ((state.what_to_test || []).map((test, i) => '  ' + (i + 1) + '. ' + test).join('\n') || '  No steps supplied.'));
+    }
   }
   for (const n of c.expanded_parents || []) {
     const children = c.actions['sub-issues #' + n];
@@ -166,7 +171,7 @@ async function report(s, c, rows, settings) {
   for (const [heading, list] of [['Consolidation candidates', candidates], ['Checks for you', groups], ['Play-test', play], ['Problems', [...new Set(problems)]]]) {
     lines.push('', '## ' + heading, '', list.length ? list.map(x => '- ' + x).join('\n') : 'None.');
   }
-  return lines.join('\n') + '\n';
+  return { text: lines.join('\n') + '\n', manualChecks };
 }
 
 module.exports = { docs, report };

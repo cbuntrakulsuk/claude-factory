@@ -62,7 +62,7 @@ const engineUsage = require('./engine-usage.js');
 const { reportText } = require('./report.js');
 const { claimPort, portEnv, copyIgnored, runWorktreeSetup } = require('./worktree-prep.js');
 const { WINDOWS, Blocked, slashes, run, git, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places, ignoredFolder, withoutSecrets,
-  mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
+  mainFolder, launch, answerer, outliveWarning, printAnswer, printUsage, commandSettings, leftovers, stashLeftovers,
   needsMergeReview, findBash, spawnBash } = require('./common.js');
 
 // ---------------------------------------------------------------------------------------------
@@ -192,7 +192,7 @@ const saver = (at, state) => (changes) => {
   locks.writeWhole(at.state, withoutSecrets(JSON.stringify(state, null, 2)) + '\n');
 };
 
-async function work(at, branch, answer, warning, baseOverride = null) {
+async function work(at, { branch, base: baseOverride, command, resume, watch, rerun }, answer, warning) {
   const log = logTo(at.log);
   const refuse = (refusal) => {
     log(`refused: ${refusal.problem}`);
@@ -203,11 +203,20 @@ async function work(at, branch, answer, warning, baseOverride = null) {
   if (!got.lock) return refuse(lockRefusal(at, got));
   const lock = got.lock;
   try {
+    const previous = resume ? readJson(at.state) : null;
     let settings, workBranch, base;
     try {
-      const leftover = leftoverRefusal(at);
-      if (leftover) return refuse(leftover);
-      settings = loadSettings(at.main);
+      if (resume) {
+        if (previous?.status !== 'out_of_usage' || previous.ticket !== at.ticket ||
+            (previous.command && previous.command !== command) ||
+            git(at.worktree, 'symbolic-ref', '--short', '-q', 'HEAD').out !== at.branch ||
+            !git(at.worktree, 'merge-base', '--is-ancestor', previous.base, 'HEAD').ok) {
+          const left = leftoverRefusal(at);
+          return refuse({ refused: 'setup', problem: 'the saved runner state and worktree could not be verified for resume',
+            how_to_clear: left ? left.how_to_clear : ['Queue the ticket again to start it from the beginning'] });
+        }
+      }
+      settings = commandSettings(at.main, command);
       workBranch = branch || git(at.main, 'symbolic-ref', '--short', '-q', 'HEAD').out;
       if (!workBranch) throw new Error('the main folder is not on a branch; switch to the work branch first');
       if (baseOverride) {
@@ -217,9 +226,20 @@ async function work(at, branch, answer, warning, baseOverride = null) {
         base = git(at.main, 'rev-parse', '--verify', '--quiet', `refs/heads/${workBranch}^{commit}`).out;
         if (!base) throw new Error(`there is no branch ${workBranch} with a commit`);
       }
+      if (!resume) {
+        const leftover = leftoverRefusal(at);
+        const branchOnly = leftover?.refused === 'branch' && rerun &&
+          git(at.main, 'merge-base', '--is-ancestor', `refs/heads/${at.branch}`, base).ok;
+        if (leftover && !branchOnly) return refuse(leftover);
+      }
     } catch (e) { return refuse({ refused: 'setup', problem: e.message, how_to_clear: [] }); }
 
-    const state = { version: 1, ticket: at.ticket, title: '', status: 'running', step: 'prepare', warning,
+    // What was still open when the last run stopped is checked again, so only its lasting problems are kept.
+    if (previous?.lasting_problems) {
+      previous.problems = previous.lasting_problems;
+      delete previous.lasting_problems;
+    }
+    const state = previous || { version: 1, ticket: at.ticket, title: '', status: 'running', step: 'prepare', warning,
       work_branch: workBranch, base, branch: at.branch, worktree: slashes(at.worktree), port: null, commit: null,
       mode: settings.mode, level: null, level_reason: null, escalated: false, tested: null, test_reason: null,
       suite: null, suite_failures: [], suite_old_failures: [], suite_reason: null, steps: [], summary: [], what_to_test: [], needs_human: [],
@@ -227,21 +247,25 @@ async function work(at, branch, answer, warning, baseOverride = null) {
       tried: [], engines_out: [], out_of_usage: null, merge: null, merge_tries: 0, notes: [], suggestions: [], problems: [], reason: null, pid: process.pid, started: new Date().toISOString() };
     const save = saver(at, state);
     locks.remove(at.report);
-    save({});
+    save({ ...(state.mode !== settings.mode ? { tested: null } : {}),
+      command, watching: watch, mode: settings.mode, status: 'running', pid: process.pid,
+      reason: null, finished: null, out_of_usage: null });
     log(`started as process ${process.pid}, from ${workBranch} at ${base}`);
     if (state.warning) log(`warning: ${state.warning}`);
     answer({ ok: true, ticket: at.ticket, pid: process.pid, branch: at.branch, worktree: state.worktree,
       state: slashes(at.state), report: slashes(at.report), warning: state.warning });
 
     let end = { status: 'done' };
-    try { await takeThrough(at, settings, state, save, lock, log); } catch (e) {
+    try { await takeThrough(at, settings, state, save, lock, log, { resume, rerun }); } catch (e) {
       if (e.outOfUsage) {
         end = { status: 'out_of_usage', reason: e.message, out_of_usage: e.outOfUsage };
+        const open = whatFailed(state);
         try {
           const files = leftovers(at);
-          if (files.length) state.problems.push(`Uncommitted files of the step that was cut off are still in the worktree: ${files.join(', ')}`);
+          if (files.length) open.push(`Uncommitted files of the step that was cut off are still in the worktree: ${files.join(', ')}`);
         } catch { /* there is no worktree */ }
-        end.problems = [...whatFailed(state), ...state.problems];
+        end.lasting_problems = state.problems;
+        end.problems = [...open, ...state.problems];
       } else {
         if (!(e instanceof Blocked)) log(e.stack);
         try { stashLeftovers(at, state, 'blocked', log); } catch { /* there is no worktree */ }
@@ -372,7 +396,7 @@ ${bullets(problems)}
 
 // merge-fix: judge a merge problem and, when there is one, fix it and have the fix reviewed. See the top of
 // this file. kind is 'failures' (given: step, work commit) or 'conflict' (given: work commit).
-async function mergeFix(at, kind, given, answer) {
+async function mergeFix(at, { kind, given, command, watch }, answer) {
   const fresh = given[given.length - 1] === '--fresh';
   if (fresh) given = given.slice(0, -1);
   const log = logTo(at.log);
@@ -389,9 +413,10 @@ async function mergeFix(at, kind, given, answer) {
     const summary = kind === 'failures' ? readJson(path.join(at.folder, `${stepName}.summary.json`)) : null;
     if (kind === 'failures' && (!summary || !summary.automated_file)) return no(`there is no suite output of ${stepName}`);
     let settings;
-    try { settings = loadSettings(at.main); findBash(); } catch (e) { return no(e.message); }
+    try { settings = commandSettings(at.main, command || state.command); findBash(); } catch (e) { return no(e.message); }
 
     const save = saver(at, state);
+    if (command) save({ watching: watch });
     if (!state.port && fs.existsSync(at.worktree)) {
       state.port = claimPort(at.main, at.ticket, at.worktree);
       save({ port: state.port });
@@ -595,7 +620,7 @@ function issue(at, n, fields) {
   throw new Blocked(`could not read issue #${n}: ${lastLines(r.err, 3) || 'gh gave no usable answer'}`);
 }
 
-async function takeThrough(at, settings, state, save, lock, log) {
+async function takeThrough(at, settings, state, save, lock, log, { resume, rerun }) {
   findBash();
   const ticket = issue(at, at.ticket, 'number,title,body,labels');
   save({ title: ticket.title });
@@ -612,15 +637,23 @@ async function takeThrough(at, settings, state, save, lock, log) {
     log(`no parent: ${lastLines(parent.err, 2)}`);
   }
 
-  ignoredFolder(path.dirname(at.worktree));
-  gitOrFail(at.main, 'worktree', 'add', '-b', at.branch, at.worktree, state.base);
-  log(`worktree ${state.worktree}`);
-  const port = claimPort(at.main, at.ticket, at.worktree);
-  save({ port });
-  log(`port ${port}`);
-  copyIgnored({ main: at.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log });
-  save({});
-  await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log, lock, env: portEnv(port) });
+  if (!resume) {
+    ignoredFolder(path.dirname(at.worktree));
+    if (rerun && git(at.main, 'show-ref', '--verify', '--quiet', `refs/heads/${at.branch}`).ok) {
+      gitOrFail(at.main, 'worktree', 'add', at.worktree, at.branch);
+      gitOrFail(at.worktree, 'merge', '--ff-only', state.base);
+      if (gitOrFail(at.worktree, 'rev-parse', 'HEAD') !== state.base) throw new Blocked('the ticket branch moved during setup');
+    } else {
+      gitOrFail(at.main, 'worktree', 'add', '-b', at.branch, at.worktree, state.base);
+    }
+    log(`worktree ${state.worktree}`);
+    const port = claimPort(at.main, at.ticket, at.worktree);
+    save({ port });
+    log(`port ${port}`);
+    copyIgnored({ main: at.main, worktree: at.worktree, entries: settings.worktree_copy, problems: state.problems, log });
+    save({});
+    await runWorktreeSetup({ ticket: at.ticket, worktree: at.worktree, runsDir: at.runs, settings, log, lock, env: portEnv(port) });
+  }
 
   const suite = settings.test_command;
   const { tried, step, judge } = stepsOf({ at, settings, state, save, lock, log });
@@ -640,15 +673,16 @@ async function takeThrough(at, settings, state, save, lock, log) {
     return log(`suite: ${state.suite} (${state.suite_reason})`);
   };
 
-  save({ step: 'level' });
-  save(await judgments.level(judge, settings, ticket));
-  log(`level: ${state.level || 'none'} (${state.level_reason})`);
+  if (!state.level_reason) {
+    save({ step: 'level' });
+    save(await judgments.level(judge, settings, ticket));
+    log(`level: ${state.level || 'none'} (${state.level_reason})`);
+  }
 
   const suiteFrom = (sha) => (suite ? ['--suite', suite, '--suite-from', sha] : []);
   const head = () => gitOrFail(at.worktree, 'rev-parse', 'HEAD');
   const uncommitted = uncommittedIn(at, save);
 
-  save({ step: 'implement' });
   const implement = (name) => step(name, 'implement', 'implementer', ticketText, suiteFrom(state.base),
     { from: state.base, unfinished: uncommitted(state.base) });
   // A simple ticket that turns out to be too much for the simple engines: for the rest of it, the complex ones.
@@ -656,30 +690,44 @@ async function takeThrough(at, settings, state, save, lock, log) {
     save({ level: 'complex', escalated: true, escalation_reason: why });
     tried(`Moved to the complex engines: ${why}`);
   };
-  let done;
-  try { done = await implement('implement'); } catch (e) {
-    if (!(e instanceof StepFailed) || state.level !== 'simple') throw e;
-    escalate(e.message);
-    startOver(at, state, save, log);
-    save({ step: 'implement-2' });
-    done = await implement('implement-2');
+  if (!state.implemented_step) {
+    const name = state.escalated ? 'implement-2' : 'implement';
+    save({ step: name });
+    let done;
+    try { done = await implement(name); } catch (e) {
+      if (!(e instanceof StepFailed) || state.level !== 'simple') throw e;
+      escalate(e.message);
+      startOver(at, state, save, log);
+      save({ step: 'implement-2' });
+      done = await implement('implement-2');
+    }
+    const testMaterial = done.section('WHAT TO TEST');
+    const whatToTest = testMaterial.map(item);
+    save({ implemented_step: done.name, implement_session: done.summary.session_id, summary: done.section('SUMMARY'),
+      notes: done.section('NOTES'), test_material: testMaterial, what_to_test: whatToTest, to_test: whatToTest });
+    stashLeftovers(at, state, 'implement', log);
   }
-  const whatToTest = done.section('WHAT TO TEST');
-  save({ implement_session: done.summary.session_id, summary: done.section('SUMMARY'), notes: done.section('NOTES'),
-    what_to_test: whatToTest.map(item), to_test: whatToTest.map(item) });
-  stashLeftovers(at, state, 'implement', log);
-  if (suite) { save({ step: 'failures' }); await settleSuite(done.summary); } else save({ suite: 'not run (no test command)' });
+  if (!state.suite) {
+    if (suite) {
+      save({ step: 'failures' });
+      const summary = readJson(path.join(at.folder, state.implemented_step + '.summary.json'));
+      if (!summary) throw new Blocked('the completed implement step has no saved summary');
+      await settleSuite(summary);
+    } else save({ suite: 'not run (no test command)' });
+  }
 
-  save({ step: 'testing' });
-  save(await judgments.testing(judge, settings, ticket, { whatToTest,
-    changed: gitOrFail(at.worktree, 'diff', '--name-only', `${state.base}..HEAD`) }));
+  if (state.tested == null) {
+    save({ step: 'testing' });
+    save(await judgments.testing(judge, settings, ticket, { whatToTest: state.test_material || state.what_to_test,
+      changed: gitOrFail(at.worktree, 'diff', '--name-only', `${state.base}..HEAD`) }));
+  }
   const { tested } = state;
   log(`tested: ${tested} (${state.test_reason})`);
 
   // One fix round: everything the checks found, in one step.
-  const fix = async () => {
-    const round = state.fix_rounds + 1, name = `fix-${round}`, from = head();
-    save({ step: name, fix_rounds: round, fix_base: from });
+  const fix = async (pending = false) => {
+    const round = pending ? state.fix_rounds : state.fix_rounds + 1;
+    const name = `fix-${round}`, from = pending ? state.fix_base : head();
     const found = foundText(state), problems = 'The checks found problems. Fix all of them, commit, and end with the final message\n' +
       '(SUMMARY / WHAT TO TEST / NOTES / COMMIT), WHAT TO TEST covering what you changed.\n\n' + found;
     const fresh = `${ticketText}\nBASE: ${state.base}\n\n${problems}`;
@@ -689,7 +737,7 @@ async function takeThrough(at, settings, state, save, lock, log) {
     const takeOver = 'Another worker implemented this ticket and tried to fix it, but the checks still fail. You are taking over.\n' +
       `Read the ticket, the diff (\`git diff ${state.base}..HEAD\`) and the code it touches, then fix the problems below.\n\n`;
     const count = state.review_problems.length + state.test_failures.length + state.suite_failures.length;
-    save({ fix_problems: found });
+    save({ step: name, fix_rounds: round, fix_base: from, fix_problems: found, fix_pending: 'work' });
     let fixed;
     try {
       fixed = await step(name, 'fix', fixer ? 'fixer' : 'implementer', session ? problems : (fixer ? takeOver : '') + fresh,
@@ -698,20 +746,46 @@ async function takeThrough(at, settings, state, save, lock, log) {
       if (e instanceof Blocked) e.problems = whatFailed(state);
       if (!(e instanceof StepFailed) || head() !== from || !e.unfinished) throw e;
       tried(e.message);
+      save({ fix_pending: null });
       return false; // nothing changed, so there is nothing to check again
     }
     tried(`${name} on ${fixed.engine}, for ${count} problem${count === 1 ? '' : 's'}`);
     const steps = fixed.section('WHAT TO TEST').map(item);
-    save({ notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...steps],
+    save({ fix_pending: 'suite', notes: [...state.notes, ...fixed.section('NOTES')], what_to_test: [...state.what_to_test, ...steps],
       to_test: [...state.to_test, ...steps] });
     stashLeftovers(at, state, name, log);
     if (suite) await settleSuite(fixed.summary);
+    save({ fix_pending: null });
     return true;
+  };
+
+  // Fixes until one changes something, or blocks the ticket when no fix round is left.
+  const fixAgain = async (failed, reviewName) => {
+    do {
+      const rounds = state.fix_rounds;
+      if (rounds >= settings.max_fix_rounds) {
+        throw new Blocked(`${failed.join('; ')}${rounds ? `, after ${rounds} fix round${rounds > 1 ? 's' : ''}` : ''}`, whatFailed(state));
+      }
+      if (state.level === 'simple' && rounds && state.review_problems.length) escalate(`${reviewName} failed after a fix round`);
+    } while (!await fix());
   };
 
   // A review covers the whole ticket the first time, then only the last fix. A test covers the whole list
   // the first time it runs, then what failed and what fixes changed.
-  let tests = 0;
+  if (state.fix_pending === 'suite') {
+    const summary = readJson(path.join(at.folder, `fix-${state.fix_rounds}.summary.json`));
+    if (suite) {
+      if (!summary) throw new Blocked('the completed fix step has no saved summary');
+      await settleSuite(summary);
+    }
+    save({ fix_pending: null });
+  } else if (state.fix_pending === 'work' && !await fix(true)) {
+    // A review of no changes could pass, and the problems would be merged with the ticket.
+    log('The resumed fix made no changes');
+    await fixAgain(state.check?.failed || ['the checks failed'], `review-${state.fix_rounds}`);
+  }
+
+  let tests = state.check?.tests || 0;
   const review = (round) => step(`review-${round}`, 'review', 'reviewer', round === 1
     ? `${ticketText}${parentText}\nBASE: ${state.base}\nReview the commits BASE..HEAD.\n`
     : `${ticketText}\nBASE: ${state.fix_base}\nThis is a fix review. The commits BASE..HEAD were meant to fix these problems:\n\n${
@@ -727,7 +801,8 @@ async function takeThrough(at, settings, state, save, lock, log) {
       slashes(baselineFile)}. A failure that is also in there was there before this ticket: treat it as a known failure.\n` : ''), suite ? ['--pretest', suite] : [],
     { unfinished: noVerdict });
 
-  for (let round = 1; ; round++) {
+  for (let round = state.fix_rounds + 1; ; round++) {
+    save({ check: { tests, round } });
     const reviewName = `review-${round}`;
     const errors = [], failed = []; // steps that gave no result, and checks that failed
     const found = {}; // what a check didn't get to stays as it was
@@ -760,14 +835,9 @@ async function takeThrough(at, settings, state, save, lock, log) {
     if (out) throw out;
     if (errors.length) throw new Blocked(errors.map((e) => e.message).join('; '), whatFailed(state));
     if (!failed.length) return;
+    save({ check: { tests, round: round + 1, failed } });
     tried(`${failed.join(', ')}: ${whatFailed(state)[0]}`);
-    do {
-      const rounds = state.fix_rounds;
-      if (rounds >= settings.max_fix_rounds) {
-        throw new Blocked(`${failed.join('; ')}${rounds ? `, after ${rounds} fix round${rounds > 1 ? 's' : ''}` : ''}`, whatFailed(state));
-      }
-      if (state.level === 'simple' && rounds && state.review_problems.length) escalate(`${reviewName} failed after a fix round`);
-    } while (!await fix());
+    await fixAgain(failed, reviewName);
   }
 }
 
@@ -805,7 +875,7 @@ function engineLeft(settings, state, role, step, availableOut, save, log) {
       save({ engines_out: [...state.engines_out, { engine, step, why: out.why || null, next: null }] });
       log(`${engine} ran out of usage in another runner${out.why ? `: ${out.why}` : ''}`);
     }
-    const next = (settings.fallback || {})[engine];
+    const next = settings.fallback_engine || (settings.fallback || {})[engine];
     if (!next || engines.includes(next)) throw new OutOfUsage(engines, step, out.why);
     engines.push(next);
   }
@@ -958,6 +1028,7 @@ async function runStep({ at, settings, state, save, lock, log, name, role, engin
   if (settings.max_budget_usd) args.push('--max-budget', String(settings.max_budget_usd));
   for (const rule of (settings.allow || {})[role === 'fix' ? 'implement' : role] || []) args.push('--allow', rule);
   if (resume) args.push('--resume', resume);
+  if (state.watching && role !== 'judge') args.push('--watch');
   args.push(...extra);
 
   log(`${name} on ${engine}`);
@@ -992,25 +1063,41 @@ const docsFix = (command === 'merge-fix' || (command === '_run' && rest[0] === '
   /^docs-[a-zA-Z0-9_-]+$/.test(number || '');
 const ticket = docsFix ? number : /^[1-9]\d*$/.test(number || '') ? Number(number) : 0;
 const isSha = (text) => /^[0-9a-f]{40,64}$/.test(text);
-const isMergeFix = (args) => {
+const isCommand = (text) => typeof text === 'string' && /^[a-zA-Z0-9_-]+$/.test(text);
+function mergeArgs(args) {
+  const watch = args.at(-1) === '--watch';
+  if (watch) args = args.slice(0, -1);
+  let command = null;
+  if (args.at(-2) === '--command') {
+    command = args.at(-1);
+    if (!isCommand(command)) return null;
+    args = args.slice(0, -2);
+  }
+  const given = args;
   if (args[args.length - 1] === '--fresh') args = args.slice(0, -1);
-  return (args[0] === 'failures' && args.length === 3 && /^merge-\d+$/.test(args[1]) && isSha(args[2])) ||
+  const valid = (args[0] === 'failures' && args.length === 3 && /^merge-\d+$/.test(args[1]) && isSha(args[2])) ||
     (args[0] === 'conflict' && args.length === 2 && isSha(args[1]));
-};
+  return valid ? { command, watch, kind: given[0], given: given.slice(1) } : null;
+}
 function startArgs(args) {
-  const opts = { branch: null, base: null };
-  for (let i = 0; i < args.length; i += 2) {
-    const flag = args[i], value = args[i + 1];
+  const opts = { branch: null, base: null, command: null, resume: false, watch: false };
+  for (let i = 0; i < args.length;) {
+    const flag = args[i++];
+    if (flag === '--resume-run') { opts.resume = true; continue; }
+    if (flag === '--rerun') { opts.rerun = true; continue; }
+    if (flag === '--watch') { opts.watch = true; continue; }
+    const value = args[i++];
     if (value === undefined) return null;
     if (flag === '--branch' && value) opts.branch = value;
     else if (flag === '--base' && isSha(value)) opts.base = value;
+    else if (flag === '--command' && isCommand(value)) opts.command = value;
     else return null;
   }
   return opts;
 }
 if (command === 'start' && ticket && startArgs(rest)) {
   printAnswer(start(ticket, 'start', ...rest), 'Not started');
-} else if (command === 'merge-fix' && ticket && isMergeFix(rest)) {
+} else if (command === 'merge-fix' && ticket && mergeArgs(rest)) {
   printAnswer(start(ticket, 'merge-fix', ...rest), 'Not fixed');
 } else if (command === '_run' && ticket && rest.length > 1) {
   const answerFile = rest.pop(), [job, ...given] = rest;
@@ -1020,9 +1107,9 @@ if (command === 'start' && ticket && startArgs(rest)) {
   const warning = outliveWarning(`${answerFile}.job`, 'runner');
   let run;
   try {
-    const opts = job === 'merge-fix' ? null : startArgs(given);
-    if (job !== 'merge-fix' && !opts) throw new Error('bad start options');
-    run = job === 'merge-fix' ? mergeFix(at, given[0], given.slice(1), answer) : work(at, opts.branch, answer, warning, opts.base);
+    const opts = job === 'merge-fix' ? mergeArgs(given) : startArgs(given);
+    if (!opts) throw new Error('bad runner options');
+    run = job === 'merge-fix' ? mergeFix(at, opts, answer) : work(at, opts, answer, warning);
   } catch (e) { run = Promise.reject(e); }
   run.catch((e) => {
     fs.appendFileSync(at.log, withoutSecrets(`${new Date().toISOString()} ${e.stack}\n`));

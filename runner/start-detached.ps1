@@ -1,5 +1,5 @@
 # start-detached.ps1: start a process that outlives the program that asked for it, on Windows.
-# ticket-runner.js uses this; nothing else should.
+# Used by the runner, scheduler and shutdown guard through common.js.
 #
 # Usage: start-detached.ps1 -CommandLine <command line> -Note <file> [-ModulePath <value>] [-Policy <value>]
 #

@@ -166,7 +166,7 @@ function printUsage(script) {
 // ---------------------------------------------------------------------------------------------
 // Settings: the plugin's, then the user's, then the project's. Objects merge key by key.
 // ---------------------------------------------------------------------------------------------
-function loadSettings(main) {
+function loadSettings(main, overrides = {}) {
   const user = process.env.FACTORY_USER_DIR || path.join(os.homedir(), '.claude', 'factory');
   const settings = {};
   for (const file of [path.join(plugin, 'defaults.json'), path.join(user, 'config.json'), path.join(main, '.factory', 'config.json')]) {
@@ -178,8 +178,17 @@ function loadSettings(main) {
       settings[key] = both ? { ...settings[key], ...value } : value;
     }
   }
+  if (overrides.mode) settings.mode = overrides.mode;
+  if (overrides.roles) settings.roles = { ...settings.roles, ...overrides.roles };
+  if (overrides.fallback_engine) settings.fallback_engine = overrides.fallback_engine;
+  if (typeof overrides.watch === 'boolean') settings.watch = overrides.watch;
   if (!['full', 'light', 'auto'].includes(settings.mode)) throw new Error(`the setting mode must be full, light or auto, not ${settings.mode}`);
   return settings;
+}
+
+function commandSettings(main, id) {
+  const board = id && readJson(path.join(main, '.factory', 'runs', 'status', 'board.json'));
+  return loadSettings(main, board?.commands?.find(c => c.id === id)?.options);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -248,5 +257,5 @@ function spawnBash(args, options) {
 }
 
 module.exports = { WINDOWS, Blocked, slashes, run, git, ghAsync, gitOrFail, lastLines, worktrees, samePath, readText, readJson, places,
-  ignoredFolder, withoutSecrets, mainFolder, idInUse, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, leftovers, stashLeftovers,
+  ignoredFolder, withoutSecrets, mainFolder, idInUse, startDetached, launch, answerer, outliveWarning, printAnswer, printUsage, loadSettings, commandSettings, leftovers, stashLeftovers,
   needsMergeReview, findBash, spawnBash };

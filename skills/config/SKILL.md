@@ -56,7 +56,7 @@ one-line summary. Change nothing the user didn't pick.
   back to one engine for both. Not for `runner`, which is always one engine.
 - `fallback <from> <to>`: set one fallback-map entry; `fallback <from> none` removes it.
 - `<key> <value>` for the plain options: `max_fix_rounds` (number), `max_parallel_tickets` (number, 1 or more), `mode` (`auto`, `full` or `light`), `review_and_test` (`parallel` or
-  `sequential`), `on_blocked` (`revert` or `keep`), `close_done` (`true` or `false`), `watch` (`auto`, `true` or `false`; `auto` means on inside herdr), `usage_report` (`true` or `false`), `shutdown_idle_minutes` (number), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),
+  `sequential`), `close_done` (`true` or `false`), `watch` (`true` or `false`, off by default), `usage_report` (`true` or `false`), `shutdown_idle_minutes` (number), `ready_label` (text), `max_budget_usd` (number or `none`), `test_command` (a command, or `none`),
   `rate_limit_retries`, `rate_limit_wait_seconds` (numbers).
 - `worktree_setup <command>` sets the command run once in each new worktree before the implement step,
   such as `npm ci`; `worktree_setup none` clears it.
@@ -70,6 +70,9 @@ one-line summary. Change nothing the user didn't pick.
   `allow.test add "Bash(npm run e2e:*)"`.
 
 ## Engines
+
+`on_blocked` is deprecated and ignored. A blocked ticket keeps its worktree and branch. A saved
+`watch: "auto"` is treated as off.
 
 An engine is a file `<name>.env` in `.factory/engines/`, `~/.claude/factory/engines/` or
 `${CLAUDE_PLUGIN_ROOT}/engines/` (first found wins). List the names available in each. Before saving a

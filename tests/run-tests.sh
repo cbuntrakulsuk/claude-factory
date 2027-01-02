@@ -285,6 +285,7 @@ out=$(cd "$repo" && CLAUDECODE=1 FAKE_MODE=success bash "$usage" snapshot 2>"$tm
 expect "no usage reported exits 1"       is "$rc" 1
 expect "says why"                        has "$out" '"ok":false'
 expect "snapshot clears session vars"    file_hasnt "$tmp/out/env.txt" 'CLAUDECODE='
+expect "snapshot can't take a notice"    file_has "$tmp/out/env.txt" 'FACTORY_WORKER=1'
 uplan report
 expect "report without --since exits 2"  is "$rc" 2
 
@@ -498,6 +499,20 @@ expect "cancelled: no shutdown"          [ ! -f "$gruns/shut.txt" ]
 out=$(g arm --idle 1h --grace 3s); out=$(g now); sleep 1; out=$(g cancel); sleep 3
 expect "cancel during the grace period"  [ ! -f "$gruns/shut.txt" ]
 expect "state says cancelled"            has "$(gstate)" 'cancelled|'
+if [ -r "/proc/$$/winpid" ]; then
+  # The cancel comes while the guard is scheduling the shutdown, before it has saved that it did.
+  cat > "$tmp/fake-shutdown.js" <<'S'
+const fs = require('fs'), path = require('path');
+fs.appendFileSync(path.join(process.env.FAKE_RUNS, 'exe.txt'), process.argv[2] + '\n');
+if (process.argv[2] === '/s') fs.writeFileSync(path.join(process.env.FAKE_RUNS, 'shutdown.cancel'), 'cancel\n');
+S
+  w() { (cd "$repo" && unset FACTORY_SHUTDOWN_CMD && FAKE_RUNS="$(native "$gruns")" FACTORY_SHUTDOWN_POLL=0.2 \
+    FACTORY_SHUTDOWN_EXE="$(native "$tmp/fake-shutdown.js")" node "$guard" "$@" --runs "$(native "$gruns")" 2>"$tmp/stderr.txt"); }
+  out=$(w arm --idle 1h --grace 300s); out=$(w now)
+  i=0; until has "$(gstate)" 'cancelled|' || [ "$i" -ge 50 ]; do sleep 0.2; i=$((i + 1)); done
+  expect "a cancel while it is scheduled"  is "$(tr '\n' ' ' < "$gruns/exe.txt")" '/s /a '
+  expect "...leaves it cancelled"          has "$(gstate)" 'cancelled|'
+fi
 
 wait "$scheduler_pid"; scheduler_rc=$?
 rc=$(cat "$tmp/worktree-rc.txt")
